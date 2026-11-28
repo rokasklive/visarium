@@ -20,7 +20,15 @@
  * See openspec `asset-interchange` and OPEN_QUESTIONS Q18.
  */
 
-import { contentUrl, contentUrlList, type OutwardAsset } from './capture';
+import type { CanvasItem, ItemId } from '@visarium/canvas-core';
+import {
+  contentUrl,
+  contentUrlList,
+  hasUnstored,
+  type OutwardAsset,
+  outwardAssets,
+  outwardText,
+} from './capture';
 
 /**
  * An asset's original, as a named file.
@@ -181,6 +189,7 @@ export type CopyOutcome =
 export async function copySelection(
   assets: readonly OutwardAsset[],
   originals: ReadonlyMap<string, File>,
+  text = '',
 ): Promise<CopyOutcome> {
   const top = assets.at(-1);
   if (!top) return 'unavailable';
@@ -212,7 +221,14 @@ export async function copySelection(
     await navigator.clipboard.write([
       new ClipboardItem({
         [type]: image,
-        'text/plain': new Blob([contentUrlList(assets)], { type: 'text/plain' }),
+        // The selection's notes, diagrams and checklists as text, ahead of the
+        // image addresses, so a mixed copy carries both (canvas/item-actions).
+        'text/plain': new Blob(
+          [text ? `${text}\n\n${contentUrlList(assets)}` : contentUrlList(assets)],
+          {
+            type: 'text/plain',
+          },
+        ),
       }),
     ]);
   } catch {
@@ -267,7 +283,38 @@ export const NOTICES = {
   notWarm:
     'The originals are not ready yet, so nothing was dragged. They are being fetched — drag again in a moment.',
   notStored: 'Not stored yet — an item that is still uploading has nothing to take out.',
+  textUnavailable: 'No clipboard on this origin — the Clipboard API needs a secure connection.',
 } as const;
+
+/**
+ * Copy a selection out: its images as `copySelection` carries them, and its
+ * notes, diagrams and checklists as their text (canvas/item-actions). Resolves
+ * to the notice to show, or null when there is nothing worth saying.
+ *
+ * Every clipboard write is reached synchronously from the caller's gesture —
+ * nothing is awaited before it — which is what Safari requires.
+ */
+export async function copyOut(
+  doc: { item: (id: ItemId) => CanvasItem | undefined },
+  ids: ReadonlySet<ItemId>,
+  originals: ReadonlyMap<string, File>,
+): Promise<string | null> {
+  const assets = outwardAssets(doc, ids);
+  const text = outwardText(doc, ids);
+  if (assets.length > 0) {
+    const outcome = await copySelection(assets, originals, text);
+    return outcome === 'original' ? null : NOTICES[outcome];
+  }
+  // Only a real upload in progress earns "not stored yet".
+  if (!text) return hasUnstored(doc, ids) ? NOTICES.notStored : null;
+  if (!navigator.clipboard?.writeText) return NOTICES.textUnavailable;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    return NOTICES.textUnavailable;
+  }
+  return null;
+}
 
 /**
  * Why a drag out cannot go, if it cannot.

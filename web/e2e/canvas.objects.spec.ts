@@ -125,6 +125,231 @@ test('a note lays out its Markdown, with its checkboxes and links as hit regions
   expect(note.hits.find((h) => h.kind === 'link')?.href).toBe('https://example.com/runbook');
 });
 
+test('duplicate copies notes, diagrams and checklists, selects the copies, and one undo removes them', async ({
+  page,
+}) => {
+  const { posted } = await stubBoard(page, [
+    item(NOTE, -400, -100, { kind: 'note', source: '# Plan' }),
+    item(FLOW, 0, -100, { kind: 'diagram', lang: 'mermaid', source: 'flowchart LR\n  A --> B' }),
+    item(LIST, 400, -100, {
+      kind: 'checklist',
+      title: 'Build',
+      tasks: [{ id: 't1', text: 'Keys', state: 'doing' }],
+    }),
+  ]);
+  await open(page);
+  for (const i of [NOTE, FLOW, LIST]) await layoutOf(page, i);
+  const stats = page.getByTestId('canvas-stats');
+
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(stats).toContainText('3 selected');
+  await page.keyboard.press('ControlOrMeta+d');
+  await expect(stats).toContainText('6 items');
+  await expect(stats).toContainText('3 selected');
+  const kinds = () =>
+    (posted.filter((op) => op.type === 'item.create') as (Posted & { content: { kind: string } })[])
+      .map((op) => op.content.kind)
+      .sort();
+  await expect.poll(kinds).toEqual(['checklist', 'diagram', 'note']);
+
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(stats).toContainText('3 items');
+});
+
+test('copying a checklist carries its text, says nothing, and pastes back as a checklist', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const { posted } = await stubBoard(page, [
+    item(LIST, 0, 0, {
+      kind: 'checklist',
+      title: 'Build',
+      tasks: [
+        { id: 't1', text: 'Keys', state: 'done' },
+        { id: 't2', text: 'Menu', state: 'todo' },
+      ],
+    }),
+  ]);
+  await open(page);
+  await layoutOf(page, LIST);
+  const stats = page.getByTestId('canvas-stats');
+
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(stats).toContainText('1 selected');
+  // Take out is not "fetching originals" for a selection with no images.
+  await expect(page.getByRole('button', { name: 'Take out' })).toHaveAttribute(
+    'title',
+    'Copy to the clipboard',
+  );
+  await page.keyboard.press('ControlOrMeta+c');
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe('# Build\n- [x] Keys\n- [ ] Menu');
+  await expect(page.getByTestId('interchange-notice')).toHaveCount(0);
+
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  await page.evaluate((t) => {
+    const transfer = new DataTransfer();
+    transfer.setData('text/plain', t);
+    window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true }));
+  }, text);
+  await expect(stats).toContainText('2 items');
+  await expect
+    .poll(() =>
+      (posted as (Posted & { content?: { kind: string; tasks?: unknown[] } })[])
+        .filter((op) => op.type === 'item.create')
+        .map((op) => [op.content?.kind, op.content?.tasks?.length]),
+    )
+    .toEqual([['checklist', 2]]);
+});
+
+test('flip does nothing to a note on its own, and says why', async ({ page }) => {
+  const { posted } = await stubBoard(page, [item(NOTE, 0, 0, { kind: 'note', source: '# Plan' })]);
+  await open(page);
+  await layoutOf(page, NOTE);
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(page.getByTestId('canvas-stats')).toContainText('1 selected');
+
+  await expect(page.getByRole('button', { name: 'Flip H' })).toHaveAttribute(
+    'title',
+    'Select an image to flip it',
+  );
+  await page.keyboard.press('Shift+H');
+  await page.getByRole('button', { name: 'Flip V' }).click();
+  // Give any batch a chance to go out before asserting that none did.
+  await page.waitForTimeout(500);
+  expect(
+    posted.filter((op) => op.type === 'item.appearance' || op.type === 'item.transform'),
+  ).toEqual([]);
+});
+
+test('the right button only selects: it keeps a selection, picks an unselected item, and starts nothing', async ({
+  page,
+}) => {
+  const { posted } = await stubBoard(page, [
+    item(NOTE, -400, -100, { kind: 'note', source: '- [ ] Agree the timeout' }),
+    item(FLOW, 0, -100, { kind: 'diagram', lang: 'mermaid', source: 'flowchart LR\n  A --> B' }),
+    item(LIST, 400, -100, {
+      kind: 'checklist',
+      title: 'Build',
+      tasks: [{ id: 't1', text: 'Keys', state: 'todo' }],
+    }),
+  ]);
+  await open(page);
+  const note = await layoutOf(page, NOTE);
+  for (const i of [FLOW, LIST]) await layoutOf(page, i);
+  // Where each item is on screen, from Konva itself: the board opens fitted to
+  // its contents, so world zero is not the canvas centre.
+  const rectOf = async (i: string) => {
+    const r = await page.evaluate((nodeId) => {
+      const stage = (
+        window as unknown as {
+          Konva: {
+            stages: {
+              container(): HTMLElement;
+              findOne(
+                s: string,
+              ):
+                | { getClientRect(): { x: number; y: number; width: number; height: number } }
+                | undefined;
+            }[];
+          };
+        }
+      ).Konva.stages[0];
+      const c = stage?.container().getBoundingClientRect();
+      const n = stage?.findOne(`#${nodeId}`)?.getClientRect();
+      return c && n ? { x: c.x + n.x, y: c.y + n.y, width: n.width, height: n.height } : null;
+    }, i);
+    if (!r) throw new Error(`no node ${i}`);
+    return r;
+  };
+  const middle = (r: { x: number; y: number; width: number; height: number }) => ({
+    x: r.x + r.width / 2,
+    y: r.y + r.height / 2,
+  });
+  const noteBox = await rectOf(NOTE);
+  const flowBox = await rectOf(FLOW);
+  const listBox = await rectOf(LIST);
+  const stats = page.getByTestId('canvas-stats');
+  const noteAt = middle(noteBox);
+  const listAt = middle(listBox);
+  const below = { x: middle(flowBox).x, y: flowBox.y + flowBox.height + 120 };
+
+  // Right-click beside a selection keeps it, and drags out no marquee.
+  await page.mouse.click(noteAt.x, noteAt.y);
+  await expect(stats).toContainText('1 selected');
+  await page.mouse.click(below.x, below.y, { button: 'right' });
+  await expect(stats).toContainText('1 selected');
+  await page.mouse.move(noteBox.x - 40, below.y);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(listBox.x + listBox.width + 40, noteBox.y - 40, { steps: 5 });
+  await page.mouse.up({ button: 'right' });
+  await expect(stats).toContainText('1 selected');
+
+  // Inside a selection it keeps all of it.
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(stats).toContainText('3 selected');
+  await page.mouse.click(listAt.x, listAt.y, { button: 'right' });
+  await expect(stats).toContainText('3 selected');
+
+  // On an unselected item it selects that item alone.
+  await page.keyboard.press('Escape');
+  await page.mouse.click(noteAt.x, noteAt.y);
+  await expect(stats).toContainText('1 selected');
+  await page.mouse.click(listAt.x, listAt.y, { button: 'right' });
+  await expect(stats).toContainText('1 selected');
+  await page.keyboard.press('Delete');
+  await expect
+    .poll(() => posted.filter((op) => op.type === 'item.delete').map((op) => op.itemId))
+    .toEqual([LIST]);
+
+  // A right-click on a checkbox inside a note does not tick it, and Alt with
+  // the right button draws no link.
+  const checkbox = note.hits.find((h) => h.kind === 'checkbox');
+  if (!checkbox) throw new Error('no checkbox');
+  const scale = noteBox.width / note.width;
+  const tick = {
+    x: noteBox.x + (checkbox.rect.x + checkbox.rect.width / 2) * scale,
+    y: noteBox.y + (checkbox.rect.y + checkbox.rect.height / 2) * scale,
+  };
+  await page.mouse.click(tick.x, tick.y, { button: 'right' });
+  await page.keyboard.down('Alt');
+  await page.mouse.move(noteAt.x, noteAt.y);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(middle(flowBox).x, middle(flowBox).y, { steps: 8 });
+  await page.mouse.up({ button: 'right' });
+  await page.keyboard.up('Alt');
+  await page.waitForTimeout(500);
+  expect(posted.filter((op) => op.type !== 'item.delete').map((op) => op.type)).toEqual([]);
+
+  // The same spot with the primary button does tick it, so the point above was
+  // really the checkbox.
+  await page.mouse.click(tick.x, tick.y);
+  await expect
+    .poll(() => posted.filter((op) => op.type !== 'item.delete').length)
+    .toBeGreaterThan(0);
+});
+
+test('a copy notice goes away with the next press on the board', async ({ page }) => {
+  await stubBoard(page, [item(NOTE, 0, 0, { kind: 'note', source: '# Plan' })]);
+  // No clipboard permission: the copy is refused and the strip says so.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+  });
+  await open(page);
+  await layoutOf(page, NOTE);
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+c');
+  const notice = page.getByTestId('interchange-notice');
+  await expect(notice).toContainText('No clipboard');
+
+  const box = await page.locator('canvas').first().boundingBox();
+  if (!box) throw new Error('no canvas');
+  await page.mouse.click(box.x + 20, box.y + box.height - 20);
+  await expect(notice).toHaveCount(0);
+});
+
 test('a checklist lays out each task with its own state marker and text', async ({ page }) => {
   await stubBoard(page, [
     item(LIST, 0, 0, {

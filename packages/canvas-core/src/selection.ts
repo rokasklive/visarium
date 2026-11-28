@@ -18,6 +18,7 @@ import {
   unionRects,
 } from './geometry';
 import type { GroupId, ItemId } from './ids';
+import type { Appearance, CanvasItem } from './model';
 import type { CanvasOperationBody } from './operations';
 
 export type SelectionMode = 'replace' | 'add' | 'toggle';
@@ -113,12 +114,40 @@ export function selectionBounds(doc: CanvasDocument, ids: Iterable<ItemId>): Rec
  * index since M01. The transform is emitted only when it actually differs, so
  * flipping a single unrotated item is one operation.
  */
+/** Whether flipping mirrors this item's content: images only. */
+export function isMirrorable(item: CanvasItem): boolean {
+  return item.content.kind === 'image' || item.content.kind === 'placeholder';
+}
+
+/** Whether a flip would do anything to this selection: it holds an image. */
+export function canFlip(doc: CanvasDocument, ids: Iterable<ItemId>): boolean {
+  for (const id of ids) {
+    const item = doc.item(id);
+    if (item && isMirrorable(item)) return true;
+  }
+  return false;
+}
+
+/**
+ * The appearance an item is drawn with. A flip stored on a text object (from
+ * before flips stopped applying to them) is ignored rather than migrated.
+ */
+export function shownAppearance(item: CanvasItem): Appearance {
+  if (isMirrorable(item) || (!item.appearance.flipX && !item.appearance.flipY)) {
+    return item.appearance;
+  }
+  return { ...item.appearance, flipX: false, flipY: false };
+}
+
 export function flipSelection(
   doc: CanvasDocument,
   ids: Iterable<ItemId>,
   axis: FlipAxis,
 ): CanvasOperationBody[] {
   const selected = [...ids];
+  // Nothing to mirror, nothing to do: a selection of text objects alone is not
+  // rearranged by a flip (canvas/item-actions).
+  if (!canFlip(doc, selected)) return [];
   const bounds = selectionBounds(doc, selected);
   if (!bounds) return [];
   const centre = rectCentre(bounds);
@@ -128,14 +157,19 @@ export function flipSelection(
   for (const id of selected) {
     const item = doc.item(id);
     if (!item) continue;
-    bodies.push({
-      type: 'item.appearance',
-      itemId: id,
-      appearance:
-        axis === 'x'
-          ? { ...item.appearance, flipX: !item.appearance.flipX }
-          : { ...item.appearance, flipY: !item.appearance.flipY },
-    });
+    // Only an image is mirrored. A note, diagram or checklist keeps its place
+    // in the reflected arrangement but never reads back to front
+    // (canvas/item-actions).
+    if (isMirrorable(item)) {
+      bodies.push({
+        type: 'item.appearance',
+        itemId: id,
+        appearance:
+          axis === 'x'
+            ? { ...item.appearance, flipX: !item.appearance.flipX }
+            : { ...item.appearance, flipY: !item.appearance.flipY },
+      });
+    }
     const reflected = reflectTransform(item.transform, axis, about);
     if (
       reflected.x !== item.transform.x ||

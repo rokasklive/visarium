@@ -4,6 +4,7 @@ import {
   type ItemId,
   type Rect,
   rectsIntersect,
+  shownAppearance,
 } from '@visarium/canvas-core';
 import { toKonvaAppearance, toKonvaAttrs } from '@visarium/canvas-renderer-konva';
 import { useRef } from 'react';
@@ -102,7 +103,7 @@ export function SearchMarks({
         // Drawn the way the item's own node is: about its centre, rotated and
         // mirrored with it, laid-out units scaled to its width.
         const at = toKonvaAttrs(item.transform);
-        const flip = toKonvaAppearance({ ...item.appearance, opacity: 1 });
+        const flip = toKonvaAppearance({ ...shownAppearance(item), opacity: 1 });
         const k = item.transform.width / view.layout.width;
         const nth =
           live && live.target.kind === 'item' && live.target.id === item.id ? live.nth : -1;

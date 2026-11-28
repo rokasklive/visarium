@@ -8,6 +8,7 @@ import {
   type GroupId,
   type ItemId,
   newGroupId,
+  newLinkId,
   type Transform,
 } from '@visarium/canvas-core';
 import { createElement } from 'react';
@@ -237,6 +238,122 @@ describe('duplicating', () => {
     for (const body of bodies) {
       if (body.type === 'item.create') expect(body.content.kind).toBe('image');
     }
+  });
+
+  /** A note, a diagram and a checklist beside two images (canvas/item-actions). */
+  function mixed() {
+    const { doc, ids } = board(2);
+    const box = { x: 0, y: 0, width: 100, height: 60, rotation: 0 };
+    const note = asItemId('note');
+    const flow = asItemId('flow');
+    const list = asItemId('list');
+    doc.apply({
+      type: 'item.create',
+      itemId: note,
+      transform: box,
+      z: 10,
+      content: { kind: 'note', source: '# Hi' },
+    });
+    doc.apply({
+      type: 'item.create',
+      itemId: flow,
+      transform: box,
+      z: 11,
+      content: { kind: 'diagram', lang: 'mermaid', source: 'flowchart LR\n  A --> B' },
+    });
+    doc.apply({
+      type: 'item.create',
+      itemId: list,
+      transform: box,
+      z: 12,
+      content: {
+        kind: 'checklist',
+        title: 'Do',
+        tasks: [{ id: 't1', text: 'One', state: 'doing' }],
+      },
+    });
+    return { doc, images: ids, note, flow, list };
+  }
+
+  it('copies every kind, not only images, as one undo', () => {
+    const { doc, images, note, flow, list } = mixed();
+    const history = new CanvasHistory(doc);
+    const { bodies, itemIds } = duplicateSelection(doc, new Set([...images, note, flow, list]));
+    commit(history, bodies);
+
+    expect(itemIds).toHaveLength(5);
+    expect(doc.itemCount).toBe(10);
+    const kinds = itemIds.map((id) => doc.item(id)?.content.kind).sort();
+    expect(kinds).toEqual(['checklist', 'diagram', 'image', 'image', 'note']);
+    const copiedList = itemIds
+      .map((id) => doc.item(id))
+      .find((i) => i?.content.kind === 'checklist');
+    expect(copiedList?.content).toEqual(doc.item(list)?.content);
+
+    expect(history.undo()).toBe(true);
+    expect(doc.itemCount).toBe(5);
+  });
+
+  it('keeps the copies stacked in the order of their originals', () => {
+    const { doc, note, flow, list } = mixed();
+    const { bodies, itemIds } = duplicateSelection(doc, new Set([list, note, flow]));
+    for (const body of bodies) doc.apply(body);
+    const byZ = [...itemIds].sort((a, b) => (doc.item(a)?.z ?? 0) - (doc.item(b)?.z ?? 0));
+    expect(byZ.map((id) => doc.item(id)?.content.kind)).toEqual(['note', 'diagram', 'checklist']);
+  });
+
+  it('regroups each wholly copied group and leaves a partly copied one loose', () => {
+    const { doc, images, note, flow, list } = mixed();
+    const whole = newGroupId();
+    const partial = newGroupId();
+    doc.apply({
+      type: 'group.create',
+      groupId: whole,
+      memberIds: images,
+      label: 'pics',
+      frame: true,
+    });
+    doc.apply({ type: 'group.create', groupId: partial, memberIds: [note, flow] });
+
+    const { bodies, itemIds } = duplicateSelection(doc, new Set([...images, note, list]));
+    for (const body of bodies) doc.apply(body);
+
+    const groups = new Set(itemIds.map((id) => doc.item(id)?.groupId).filter(Boolean));
+    expect(groups.size).toBe(1);
+    const copied = doc.group([...groups][0] as GroupId);
+    expect(copied?.label).toBe('pics');
+    expect(copied?.frame).toBe(true);
+    expect(copied?.memberIds).toHaveLength(2);
+  });
+
+  it('links the copies when both ends are copied, and only then', () => {
+    const { doc, note, flow, list } = mixed();
+    doc.apply({
+      type: 'link.add',
+      linkId: newLinkId(),
+      from: { itemId: note, element: null },
+      to: { itemId: flow, element: 'B' },
+      linkType: 'describes',
+    });
+    doc.apply({
+      type: 'link.add',
+      linkId: newLinkId(),
+      from: { itemId: list, element: 't1' },
+      to: { itemId: flow, element: null },
+      linkType: 'implements',
+    });
+
+    const pair = duplicateSelection(doc, new Set([note, flow]));
+    const added = pair.bodies.filter((b) => b.type === 'link.add');
+    expect(added).toHaveLength(1);
+    const [link] = added as Extract<CanvasOperationBody, { type: 'link.add' }>[];
+    expect(pair.itemIds).toContain(link?.from.itemId);
+    expect(pair.itemIds).toContain(link?.to.itemId);
+    expect(link?.to.element).toBe('B');
+    expect(link?.linkType).toBe('describes');
+
+    const alone = duplicateSelection(doc, new Set([note]));
+    expect(alone.bodies.filter((b) => b.type === 'link.add')).toHaveLength(0);
   });
 
   it('produces nothing at all when there is nothing it can copy', () => {

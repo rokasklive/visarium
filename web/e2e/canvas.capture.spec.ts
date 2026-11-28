@@ -152,3 +152,57 @@ test('dropping is undoable like any other change', async ({ page }) => {
   await page.keyboard.press('Control+z');
   await expect.poll(() => itemCount(page)).toBe(before);
 });
+
+test('several images dropped at once land side by side, not on top of each other', async ({
+  page,
+}) => {
+  await stubAssetApi(page);
+  const centre = await openBoard(page);
+  const before = await itemCount(page);
+  const rects = () =>
+    page.evaluate(() => {
+      const stage = (
+        window as unknown as {
+          Konva: {
+            stages: {
+              find(s: string): {
+                id(): string;
+                getClientRect(): { x: number; y: number; width: number; height: number };
+              }[];
+            }[];
+          };
+        }
+      ).Konva.stages[0];
+      return Object.fromEntries(
+        (stage?.find('Image') ?? []).filter((n) => n.id()).map((n) => [n.id(), n.getClientRect()]),
+      );
+    });
+  const old = new Set(Object.keys(await rects()));
+
+  const bytes = [...readFileSync(FIXTURE)];
+  const transfer = await page.evaluateHandle((data) => {
+    const dt = new DataTransfer();
+    for (const name of ['one.png', 'two.png']) {
+      dt.items.add(new File([new Uint8Array(data)], name, { type: 'image/png' }));
+    }
+    return dt;
+  }, bytes);
+  await page.dispatchEvent('canvas', 'dragover', { dataTransfer: transfer });
+  await page.dispatchEvent('canvas', 'drop', {
+    dataTransfer: transfer,
+    clientX: centre.x,
+    clientY: centre.y,
+  });
+
+  await expect.poll(() => itemCount(page)).toBe(before + 2);
+  await expect
+    .poll(async () => Object.keys(await rects()).filter((id) => !old.has(id)).length)
+    .toBe(2);
+  const [a, b] = Object.entries(await rects())
+    .filter(([id]) => !old.has(id))
+    .map(([, r]) => r);
+  if (!a || !b) throw new Error('two new images expected');
+  const apart =
+    a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+  expect(apart).toBe(true);
+});

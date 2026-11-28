@@ -281,6 +281,27 @@ test('deleting an item takes its links, and one undo brings both back', async ({
   await expect.poll(async () => (await links(page)).length).toBe(1);
 });
 
+test('the toolbar Delete takes links the same way, and one undo brings both back', async ({
+  page,
+}) => {
+  const posted = await stubBoard(page, [
+    {
+      id: LINK,
+      from: { itemId: NOTE, element: null },
+      to: { itemId: FLOW, element: 'Pay' },
+      linkType: 'describes',
+    },
+  ]);
+  const c = await open(page);
+  await page.mouse.click(c.x - 220, c.y - 160);
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect.poll(() => ofType(posted, 'item.delete').length).toBe(1);
+  expect(ofType(posted, 'link.delete')).toHaveLength(1);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => ofType(posted, 'link.add').length).toBe(1);
+  await expect.poll(async () => (await links(page)).length).toBe(1);
+});
+
 test('a link to a sequence participant lands on its head, and the whole lifeline is its anchor', async ({
   page,
 }) => {

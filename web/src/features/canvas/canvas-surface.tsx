@@ -47,6 +47,7 @@ import {
   scaleSelection,
   screenToWorld,
   selectionState,
+  shownAppearance,
   slideCrop,
   TEXT_SCALE_MAX,
   TEXT_SCALE_MIN,
@@ -112,13 +113,13 @@ import {
   createItem,
   createPlacement,
   type DraggedAsset,
-  outwardAssets,
+  placeArrival,
   placeCapture,
   readCapture,
   readTransfer,
 } from './capture';
 import { useGifs } from './gif';
-import { copySelection, NO_ORIGINALS, NOTICES } from './interchange';
+import { copyOut, NO_ORIGINALS } from './interchange';
 import { useAppInspector } from './objects/app-inspector';
 import { useAppViews } from './objects/app-view';
 import { nameBlock } from './objects/blocks';
@@ -949,9 +950,12 @@ export function CanvasSurface({
       if (captured.length === 0) return;
 
       const top = zEdge(doc).max + 1;
+      // Laid out side by side, so no image of the arrival hides another
+      // (canvas/image-placement).
+      const places = placeArrival(captured, at, world);
       commit(
         ...captured.map((dropped, index) =>
-          createItem(dropped, placeCapture(dropped, at, index, world), top + index),
+          createItem(dropped, places[index] as Transform, top + index),
         ),
       );
 
@@ -1032,6 +1036,9 @@ export function CanvasSurface({
       );
       const world = visibleWorldRect(camera, size);
       const top = zEdge(doc).max + 1;
+      // Several at once are laid out side by side (canvas/image-placement); one
+      // at a time keeps the cascade across repeated library clicks.
+      const laid = assets.length > 1 ? placeArrival(assets, at, world) : undefined;
 
       commit(
         ...assets.map((asset, index) =>
@@ -1042,7 +1049,7 @@ export function CanvasSurface({
               height: asset.height,
               mimeType: asset.mimeType,
             },
-            placeCapture(asset, at, start + index, world),
+            laid?.[index] ?? placeCapture(asset, at, start + index, world),
             top + index,
           ),
         ),
@@ -1710,14 +1717,7 @@ export function CanvasSurface({
            * to nothing else — and the notice states what was carried either way.
            */
           event.preventDefault();
-          const outward = outwardAssets(doc, selection);
-          if (outward.length === 0) {
-            setInterchangeNotice(NOTICES.notStored);
-            return;
-          }
-          void copySelection(outward, NO_ORIGINALS).then((outcome) =>
-            setInterchangeNotice(outcome === 'original' ? null : NOTICES[outcome]),
-          );
+          void copyOut(doc, selection, NO_ORIGINALS).then(setInterchangeNotice);
           return;
         }
       }
@@ -1780,6 +1780,12 @@ export function CanvasSurface({
    * attached to the element holding the capture.
    */
   const onPointerDown = (e: Konva.KonvaEventObject<PointerEvent>) => {
+    // The secondary button starts nothing on the board: no marquee, no pan, and
+    // the selection stays (canvas/selection). An item's own handler selects.
+    if (e.evt.button === 2) return;
+    // A notice about the last copy or drag is replaced by the next gesture, as
+    // UX_PRINCIPLES says — it never outlives what it was about.
+    if (e.evt.button === 0) setInterchangeNotice(null);
     const hitEmpty = e.target === e.target.getStage();
     const wantsPan = tool === 'pan' || spaceHeld.current || e.evt.button === 1;
     if (hitEmpty) setSelectedLink(null);
@@ -1860,6 +1866,17 @@ export function CanvasSurface({
   // --- item gestures -------------------------------------------------------
 
   const onItemPointerDown = (item: CanvasItem, e: Konva.KonvaEventObject<PointerEvent>) => {
+    // The secondary button only selects: the item, unless it is already part of
+    // the selection. No link, drag, crop or hold-to-pick starts, whatever
+    // modifiers are held, and no control inside the object acts
+    // (canvas/selection).
+    if (e.evt.button === 2) {
+      controlPress.current = null;
+      pressedAt.current = null;
+      setSelectedLink(null);
+      if (!selection.has(item.id)) select([item.id], 'replace');
+      return;
+    }
     pressedAt.current = stageRef.current?.getRelativePointerPosition() ?? null;
     setSelectedLink(null);
     // Alt-drag from an item, or a node inside a diagram, draws a link (spec).
@@ -2000,7 +2017,8 @@ export function CanvasSurface({
   };
 
   /** A click on the links: the nearest link, or its label when it is selected. */
-  const onLinkClick = () => {
+  const onLinkClick = (e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) => {
+    if ('button' in e.evt && e.evt.button !== 0) return;
     const at = stageRef.current?.getRelativePointerPosition();
     if (!at) return;
     // The selected link's label first: a click on it cycles the type (spec).
@@ -2213,6 +2231,9 @@ export function CanvasSurface({
 
   /** A click on an object: its checkboxes, task markers, links, task text and title. */
   const onItemClick = (item: CanvasItem, e: Konva.KonvaEventObject<MouseEvent>) => {
+    // Konva reports a secondary-button release as a click too; only the
+    // primary button acts on a control inside an object (canvas/selection).
+    if (e.evt.button !== 0) return;
     const at = stageRef.current?.getRelativePointerPosition();
     if (!at || !isObject(item) || tool !== 'select') return;
     if (objectEditing.click(item, at, e.evt.shiftKey)) redraw();
@@ -2590,7 +2611,7 @@ export function CanvasSurface({
     const node = stage?.findOne(`#${item.id}`);
     if (!stage || !node) return;
     const attrs = toKonvaAttrs(next.transform);
-    const { scaleX, scaleY } = toKonvaAppearance(item.appearance);
+    const { scaleX, scaleY } = toKonvaAppearance(shownAppearance(item));
     // The colour-rect LOD has no image, and no crop to show.
     const image = (node as Konva.Image).image?.() as { width: number; height: number } | undefined;
     node.setAttrs({ ...attrs, scaleX, scaleY, ...(image ? toKonvaCrop(next.crop, image) : {}) });
@@ -3163,7 +3184,7 @@ export function itemNodeAttrs(
 } {
   const attrs = toKonvaAttrs(item.transform);
   return {
-    form: { ...attrs, ...toKonvaAppearance({ ...item.appearance, opacity }) },
+    form: { ...attrs, ...toKonvaAppearance({ ...shownAppearance(item), opacity }) },
     outline: chrome ? { ...attrs, strokeWidth: 2 / zoom } : undefined,
   };
 }
@@ -3642,7 +3663,7 @@ function CropGhost({
 }) {
   const theme = canvasTheme();
   const attrs = toKonvaAttrs(originalTransform(cropFrame(item)));
-  const { scaleX, scaleY } = toKonvaAppearance(item.appearance);
+  const { scaleX, scaleY } = toKonvaAppearance(shownAppearance(item));
   return (
     <>
       <KonvaImage
