@@ -2,14 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { CanvasDocument } from './document';
 import { type Transform, transformBounds } from './geometry';
 import { asCanvasId, asItemId, type ItemId } from './ids';
+import type { CanvasItem } from './model';
 import type { CanvasOperationBody } from './operations';
 import {
+  canFlip,
   flipSelection,
   MIN_ITEM_SIZE,
   rotateSelection,
   scaleSelection,
   selectionBounds,
   selectionState,
+  shownAppearance,
 } from './selection';
 
 const at = (x: number, y: number, rotation = 0): Transform => ({
@@ -255,5 +258,55 @@ describe('the state a live gesture has to be able to put back', () => {
       'item.transform',
       'item.appearance',
     ]);
+  });
+});
+
+describe('flipping text (canvas/item-actions)', () => {
+  function mixed() {
+    const { doc, ids } = board([['img', at(0, 0)]]);
+    const note = asItemId('note');
+    doc.apply({
+      type: 'item.create',
+      itemId: note,
+      transform: at(400, 0),
+      z: 9,
+      content: { kind: 'note', source: 'Hello' },
+    });
+    return { doc, img: ids[0] as ItemId, note };
+  }
+
+  it('mirrors the image and moves the note without mirroring it', () => {
+    const { doc, img, note } = mixed();
+    applyAll(doc, flipSelection(doc, [img, note], 'x'));
+    expect(doc.item(img)?.appearance.flipX).toBe(true);
+    expect(doc.item(img)?.transform.x).toBeCloseTo(400, 9);
+    expect(doc.item(note)?.appearance.flipX).toBe(false);
+    expect(doc.item(note)?.transform.x).toBeCloseTo(0, 9);
+  });
+
+  it('does nothing to a selection with no image', () => {
+    const { doc, note } = mixed();
+    expect(canFlip(doc, [note])).toBe(false);
+    expect(flipSelection(doc, [note], 'x')).toEqual([]);
+  });
+
+  it('draws a text object unmirrored even when a flip is stored on it', () => {
+    const { doc, img, note } = mixed();
+    doc.apply({
+      type: 'item.appearance',
+      itemId: note,
+      appearance: { opacity: 0.5, flipX: true, flipY: true },
+    });
+    expect(shownAppearance(doc.item(note) as CanvasItem)).toEqual({
+      opacity: 0.5,
+      flipX: false,
+      flipY: false,
+    });
+    doc.apply({
+      type: 'item.appearance',
+      itemId: img,
+      appearance: { opacity: 1, flipX: true, flipY: false },
+    });
+    expect(shownAppearance(doc.item(img) as CanvasItem).flipX).toBe(true);
   });
 });

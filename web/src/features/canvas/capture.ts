@@ -138,6 +138,48 @@ export function outwardAssets(
 }
 
 /**
+ * The text objects of a selection, as the plain text they are made of: a note's
+ * Markdown, a diagram's source, a checklist as a heading and task lines. Bottom
+ * of the stack first, separated by blank lines (canvas/item-actions).
+ *
+ * Chosen so that pasting it back makes the same kind of object — the paste path
+ * already reads exactly these shapes. A checklist's doing and blocked states
+ * have no plain-text form and come back as open tasks.
+ */
+export function outwardText(
+  doc: { item: (id: ItemId) => CanvasItem | undefined },
+  ids: Iterable<ItemId>,
+): string {
+  const parts: { z: number; text: string }[] = [];
+  for (const id of ids) {
+    const item = doc.item(id);
+    if (!item) continue;
+    const { content } = item;
+    if (content.kind === 'note' || content.kind === 'diagram') {
+      parts.push({ z: item.z, text: content.source });
+    } else if (content.kind === 'checklist') {
+      const tasks = content.tasks.map((t) => `- [${t.state === 'done' ? 'x' : ' '}] ${t.text}`);
+      const lines = content.title ? [`# ${content.title}`, ...tasks] : tasks;
+      parts.push({ z: item.z, text: lines.join('\n') });
+    }
+  }
+  return parts
+    .sort((a, b) => a.z - b.z)
+    .map((p) => p.text.trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** Whether a selection holds an image that has not finished uploading. */
+export function hasUnstored(
+  doc: { item: (id: ItemId) => CanvasItem | undefined },
+  ids: Iterable<ItemId>,
+): boolean {
+  for (const id of ids) if (doc.item(id)?.content.kind === 'placeholder') return true;
+  return false;
+}
+
+/**
  * A selection leaving the browser, as everything that might read it.
  *
  * Three payloads on one transfer, in the order a reader should prefer them:
@@ -307,6 +349,41 @@ export function placeCapture(
     height: intrinsic.height * scale,
     rotation: 0,
   };
+}
+
+/** The gap between images placed together, in world units. */
+export const ARRIVAL_GAP = 24;
+
+/**
+ * Where several images arriving together go (canvas/image-placement): side by
+ * side in arrival order, in rows that wrap at `ceil(sqrt(n))` columns, a
+ * constant gap apart, the first one centred on the arrival point. Each is
+ * sized as `placeCapture` would size it alone. Rows are top-aligned and as tall
+ * as their tallest image, so nothing placed in one arrival overlaps another.
+ */
+export function placeArrival(
+  intrinsics: readonly { readonly width: number; readonly height: number }[],
+  at: { x: number; y: number },
+  world: Rect,
+  fraction = PLACEMENT_FRACTION,
+): Transform[] {
+  const sized = intrinsics.map((intrinsic) => placeCapture(intrinsic, at, 0, world, fraction));
+  const first = sized[0];
+  if (!first) return [];
+  const columns = Math.ceil(Math.sqrt(sized.length));
+  const left = at.x - first.width / 2;
+  let top = at.y - first.height / 2;
+  const placed: Transform[] = [];
+  for (let row = 0; row * columns < sized.length; row++) {
+    const cells = sized.slice(row * columns, (row + 1) * columns);
+    let x = left;
+    for (const cell of cells) {
+      placed.push({ ...cell, x: x + cell.width / 2, y: top + cell.height / 2 });
+      x += cell.width + ARRIVAL_GAP;
+    }
+    top += Math.max(...cells.map((cell) => cell.height)) + ARRIVAL_GAP;
+  }
+  return placed;
 }
 
 function placementScale(
