@@ -4,6 +4,8 @@ import {
   type CanvasItem,
   type CanvasOperationBody,
   type Centerpiece,
+  canFlip,
+  deleteItemsBodies,
   type FlipAxis,
   flipSelection,
   type GroupId,
@@ -11,6 +13,7 @@ import {
   isFullCrop,
   newGroupId,
   newItemId,
+  newLinkId,
   resetCrop,
   selectionBounds,
   type ViewportSize,
@@ -28,14 +31,7 @@ import {
 import { useUiStore } from '~/app/ui-store';
 import { zEdge } from './canvas-toolbar';
 import { outwardAssets, writeAssetTransfer } from './capture';
-import {
-  copySelection,
-  dragNotice,
-  NO_ORIGINALS,
-  NOTICES,
-  type Warm,
-  warmOriginals,
-} from './interchange';
+import { copyOut, dragNotice, NO_ORIGINALS, type Warm, warmOriginals } from './interchange';
 import { nativeDragReady, stageOriginal, startNativeDrag } from './native-drag';
 
 /**
@@ -368,6 +364,8 @@ export function SelectionToolbar({
   const native = nativeDragReady(outward.map((asset) => asset.assetId));
 
   const cropTarget = cropTargetOf(doc, selection);
+  // Text is never mirrored, so a selection with no image has nothing to flip.
+  const flippable = canFlip(doc, selection);
   const cropped = cropTarget !== undefined && !isFullCrop(cropTarget.crop);
 
   const runDuplicate = () => {
@@ -401,15 +399,19 @@ export function SelectionToolbar({
           <Button
             label="Take out"
             hint={
-              ready
-                ? 'Copy to the clipboard, or drag out to carry the original files'
-                : 'Copy to the clipboard — fetching the originals before they can be dragged'
+              outward.length === 0
+                ? 'Copy to the clipboard'
+                : ready
+                  ? 'Copy to the clipboard, or drag out to carry the original files'
+                  : 'Copy to the clipboard — fetching the originals before they can be dragged'
             }
             // Not draggable until there is something to drag. The browser then
             // never starts a drag that would have to be cancelled, so there is no
             // moment where it looks like it is working and is not.
             draggable={ready && !native}
-            dim={!ready}
+            // Dim only while there are originals still to fetch: a selection with
+            // no images copies its text and has nothing to wait for.
+            dim={outward.length > 0 && !ready}
             onPointerEnter={() => startWarm(outward.map((a) => a.assetId))}
             // A press is a stronger intent signal than a hover and costs nothing
             // extra: the endpoint is immutable-cached, so a warm already running
@@ -455,15 +457,11 @@ export function SelectionToolbar({
               setInterchangeNotice(null);
             }}
             onClick={() => {
-              if (outward.length === 0) {
-                setInterchangeNotice(NOTICES.notStored);
-                return;
-              }
-              // Deliberately not awaited: `copySelection` reaches the clipboard
-              // write synchronously inside this gesture, which is what Safari
+              // Deliberately not awaited: `copyOut` reaches the clipboard write
+              // synchronously inside this gesture, which is what Safari
               // requires, and only the OUTCOME arrives later.
-              void copySelection(outward, warm.current?.originals ?? NO_ORIGINALS).then((outcome) =>
-                setInterchangeNotice(outcome === 'original' ? null : NOTICES[outcome]),
+              void copyOut(doc, selection, warm.current?.originals ?? NO_ORIGINALS).then(
+                setInterchangeNotice,
               );
             }}
           >
@@ -570,10 +568,20 @@ export function SelectionToolbar({
             reset. Crop is present for every selection, like frame, and able to
             act only on exactly one stored image, which its dimness says first.
           */}
-          <Button label="Flip H" onClick={() => commit(...flipSelection(doc, selection, 'x'))}>
+          <Button
+            label="Flip H"
+            hint={flippable ? 'Flip H' : 'Select an image to flip it'}
+            dim={!flippable}
+            onClick={() => commit(...flipSelection(doc, selection, 'x'))}
+          >
             <FlipIcon vertical={false} />
           </Button>
-          <Button label="Flip V" onClick={() => commit(...flipSelection(doc, selection, 'y'))}>
+          <Button
+            label="Flip V"
+            hint={flippable ? 'Flip V' : 'Select an image to flip it'}
+            dim={!flippable}
+            onClick={() => commit(...flipSelection(doc, selection, 'y'))}
+          >
             <FlipIcon vertical />
           </Button>
           <Button
@@ -655,11 +663,9 @@ export function SelectionToolbar({
           <Button
             label="Delete"
             onClick={() => {
-              commit(
-                ...[...selection].map(
-                  (itemId): CanvasOperationBody => ({ type: 'item.delete', itemId }),
-                ),
-              );
+              // The same path as the Delete key: links go as their own
+              // operations first, so one undo brings them back with the items.
+              commit(...deleteItemsBodies(doc, selection));
               setSelection([]);
             }}
           >
@@ -833,7 +839,14 @@ export function cropTargetOf(
 /**
  * Copies of a selection, as operations — no new operation type needed.
  *
- * A still-uploading item is skipped, and that is not a shortcut: its content
+ * Every kind is copied: images, notes, diagrams and checklists alike
+ * (canvas/item-actions). The copies keep their stacking order among
+ * themselves, every group wholly copied comes back as a new group with the
+ * same label and framing, and a link whose two ends are both copied is copied
+ * between the copies. A checklist's task ids are scoped to their checklist, so
+ * a copied task anchor keeps its task id and only changes item.
+ *
+ * A still-uploading image is skipped, and that is not a shortcut: its content
  * has no asset id, and only the ORIGINAL's upload will ever produce an
  * `item.content` for the ORIGINAL's id. A copy of it would be a placeholder
  * `BoardSync` defers forever — an item the server can never hold. The tool
@@ -846,11 +859,16 @@ export function duplicateSelection(
   const top = zEdge(doc).max;
   const bodies: CanvasOperationBody[] = [];
   const itemIds: ItemId[] = [];
+  const copyOf = new Map<ItemId, ItemId>();
 
-  for (const id of ids) {
-    const item = doc.item(id);
-    if (item?.content.kind !== 'image') continue;
+  const sources = [...ids]
+    .map((id) => doc.item(id))
+    .filter((item): item is CanvasItem => item !== undefined && item.content.kind !== 'placeholder')
+    .sort((a, b) => a.z - b.z);
+
+  for (const item of sources) {
     const itemId = newItemId();
+    copyOf.set(item.id, itemId);
     itemIds.push(itemId);
     bodies.push({
       type: 'item.create',
@@ -864,18 +882,40 @@ export function duplicateSelection(
       content: item.content,
       appearance: item.appearance,
       ...(isFullCrop(item.crop) ? {} : { crop: item.crop }),
+      ...(item.collides ? { collides: true } : {}),
+      ...(item.textScale !== undefined && item.textScale !== 1
+        ? { textScale: item.textScale }
+        : {}),
     });
   }
   if (bodies.length === 0) return { bodies, itemIds };
 
-  const groupId = soleGroupId(doc, ids);
-  const label = groupId === undefined ? undefined : doc.group(groupId)?.label;
-  if (groupId !== undefined) {
+  // A group comes along only when every one of its members does: copying part
+  // of a group makes loose items, as copying them one by one would.
+  const groupIds = new Set(sources.flatMap((item) => (item.groupId ? [item.groupId] : [])));
+  for (const groupId of groupIds) {
+    const group = doc.group(groupId);
+    if (!group?.memberIds.every((id) => copyOf.has(id))) continue;
     bodies.push({
       type: 'group.create',
       groupId: newGroupId(),
-      memberIds: itemIds,
-      ...(label !== undefined ? { label } : {}),
+      memberIds: group.memberIds.map((id) => copyOf.get(id) as ItemId),
+      ...(group.label !== undefined ? { label: group.label } : {}),
+      ...(group.frame ? { frame: true } : {}),
+      ...(group.collides ? { collides: true } : {}),
+    });
+  }
+
+  for (const link of doc.links()) {
+    const from = copyOf.get(link.from.itemId);
+    const to = copyOf.get(link.to.itemId);
+    if (from === undefined || to === undefined) continue;
+    bodies.push({
+      type: 'link.add',
+      linkId: newLinkId(),
+      from: { ...link.from, itemId: from },
+      to: { ...link.to, itemId: to },
+      linkType: link.linkType,
     });
   }
   return { bodies, itemIds };

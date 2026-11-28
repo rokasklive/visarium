@@ -13,9 +13,12 @@ import {
   assetUrlsFrom,
   createItem,
   createPlacement,
+  hasUnstored,
   imageFilesFrom,
   outwardAssets,
+  outwardText,
   PLACEMENT_FRACTION,
+  placeArrival,
   placeCapture,
   readCapture,
   readTransfer,
@@ -437,5 +440,103 @@ describe('which payload a reader believes', () => {
   it('is nothing when there is nothing it can use', () => {
     expect(readTransfer(arriving({ text: 'just words' })).kind).toBe('nothing');
     expect(readTransfer(null).kind).toBe('nothing');
+  });
+});
+
+describe('outwardText', () => {
+  const box = { x: 0, y: 0, width: 10, height: 10, rotation: 0 };
+  function doc() {
+    const d = new CanvasDocument(asCanvasId('text-out'));
+    d.apply({
+      type: 'item.create',
+      itemId: asItemId('list'),
+      transform: box,
+      z: 3,
+      content: {
+        kind: 'checklist',
+        title: 'Build',
+        tasks: [
+          { id: 't1', text: 'Keys', state: 'done' },
+          { id: 't2', text: 'Menu', state: 'doing' },
+        ],
+      },
+    });
+    d.apply({
+      type: 'item.create',
+      itemId: asItemId('note'),
+      transform: box,
+      z: 1,
+      content: { kind: 'note', source: '# Plan\n' },
+    });
+    d.apply({
+      type: 'item.create',
+      itemId: asItemId('flow'),
+      transform: box,
+      z: 2,
+      content: { kind: 'diagram', lang: 'mermaid', source: 'flowchart LR\n  A --> B' },
+    });
+    d.apply({
+      type: 'item.create',
+      itemId: asItemId('wait'),
+      transform: box,
+      z: 4,
+      content: { kind: 'placeholder', intrinsicWidth: 1, intrinsicHeight: 1 },
+    });
+    return d;
+  }
+  const ids = (...names: string[]) => new Set(names.map((n) => asItemId(n)));
+
+  it('writes each text object as its source, bottom of the stack first', () => {
+    expect(outwardText(doc(), ids('list', 'flow', 'note'))).toBe(
+      '# Plan\n\nflowchart LR\n  A --> B\n\n# Build\n- [x] Keys\n- [ ] Menu',
+    );
+  });
+
+  it('is empty for a selection with no text objects', () => {
+    expect(outwardText(doc(), ids('wait'))).toBe('');
+  });
+
+  it('knows an upload in progress from a text object', () => {
+    expect(hasUnstored(doc(), ids('wait'))).toBe(true);
+    expect(hasUnstored(doc(), ids('list', 'note'))).toBe(false);
+  });
+});
+
+describe('placeArrival (canvas/image-placement)', () => {
+  const world = rect(-5000, -5000, 5000, 5000);
+  type Box = { x: number; y: number; width: number; height: number };
+  const overlaps = (a: Box, b: Box) =>
+    Math.abs(a.x - b.x) * 2 < a.width + b.width && Math.abs(a.y - b.y) * 2 < a.height + b.height;
+  const anyOverlap = (boxes: Box[]) =>
+    boxes.some((a, i) => boxes.some((b, j) => i < j && overlaps(a, b)));
+
+  it('puts two images side by side, the first centred on the drop point', () => {
+    const [a, b] = placeArrival(
+      [
+        { width: 400, height: 300 },
+        { width: 300, height: 400 },
+      ],
+      { x: 10, y: 20 },
+      world,
+    );
+    expect(a).toMatchObject({ x: 10, y: 20, width: 400, height: 300 });
+    expect(b?.x).toBeGreaterThan((a?.x ?? 0) + 200);
+    expect(anyOverlap([a, b] as Box[])).toBe(false);
+  });
+
+  it('lays nine images out three by three with none overlapping', () => {
+    const sizes = Array.from({ length: 9 }, (_, i) => ({
+      width: 200 + i * 30,
+      height: 300 - i * 20,
+    }));
+    const placed = placeArrival(sizes, { x: 0, y: 0 }, world);
+    expect(placed).toHaveLength(9);
+    expect(anyOverlap(placed)).toBe(false);
+    const rows = new Set(placed.map((p) => Math.round(p.y - p.height / 2)));
+    expect(rows.size).toBe(3);
+  });
+
+  it('places nothing for nothing', () => {
+    expect(placeArrival([], { x: 0, y: 0 }, world)).toEqual([]);
   });
 });
