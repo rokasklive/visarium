@@ -18,14 +18,14 @@
   },
   "dependencies": {
     "@plantuml/core": "1.2026.9",
-    "@tanstack/react-query": "5.108.1",
+    "@tanstack/react-query": "5.108.4",
     "@tanstack/react-router": "1.170.46",
     "@visarium/api-client": "workspace:*",
     "@visarium/canvas-core": "workspace:*",
     "@visarium/canvas-renderer-konva": "workspace:*",
-    "dompurify": "3.4.18",
-    "konva": "10.9.1",
-    "marked": "18.2.1",
+    "dompurify": "3.5.0",
+    "konva": "10.11.0",
+    "marked": "18.3.0",
     "mermaid": "12.3.0",
     "radix-ui": "1.8.1",
     "react": "19.3.1",
@@ -37,12 +37,12 @@
     "@playwright/test": "1.65.1",
     "@tailwindcss/vite": "4.3.5",
     "@tanstack/router-plugin": "1.169.0",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
     "happy-dom": "21.0.4",
     "tailwindcss": "4.3.5",
-    "vite": "8.3.8",
-    "vitest": "5.1.1"
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
   }
 }
