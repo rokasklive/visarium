@@ -870,6 +870,7 @@ async fn item_create(
                 .unwrap_or(true),
         ),
         text_scale: None,
+        short_ref: None,
     }];
     if let Some(g) = &at.group {
         ops.push(Op::GroupMembers {
@@ -1645,6 +1646,7 @@ async fn group_create(app: &AppState, caller: &Caller, args: &Value) -> Result<O
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
         ),
+        short_ref: None,
     });
     let (revision, pushed) = commit_pushing(app, caller, b.id, ops).await?;
     let after = reload(app, &b).await?;

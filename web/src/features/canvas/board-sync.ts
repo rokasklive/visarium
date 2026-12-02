@@ -20,6 +20,7 @@ import type {
   OperationOrigin,
 } from '@visarium/canvas-core';
 import { operations as parseOperations } from './realtime-frames';
+import { noteRefsFromOps } from './refs';
 
 /**
  * How long operations accumulate before being sent.
@@ -161,7 +162,9 @@ export const postOperations: OperationPoster = async (boardId, operations, init)
   // The server returns the batch it applied, then what it appended. Anything
   // that fails the socket's validation is dropped whole; the next snapshot
   // repairs the difference.
-  const extra = (data as { operations?: unknown[] }).operations?.slice(operations.length) ?? [];
+  const applied = (data as { operations?: unknown[] }).operations ?? [];
+  noteRefsFromOps(applied);
+  const extra = applied.slice(operations.length);
   const pushed = (extra.length ? parseOperations(extra) : []) ?? [];
   return { revision: data.revision, pushed: pushed as CanvasOperationBody[] };
 };

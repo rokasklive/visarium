@@ -326,7 +326,7 @@ test('an arrangement survives a reload, with no save anywhere in the flow', asyn
   const centre = await openBoard(page);
   const box = await canvasBox(page);
 
-  // Drag the first item, then group both, then send them to the back.
+  // Drag the first item, then group both.
   await page.mouse.move(centre.x, centre.y);
   await page.mouse.down();
   await page.mouse.move(centre.x - 220, centre.y + 140, { steps: 8 });
@@ -341,10 +341,10 @@ test('an arrangement survives a reload, with no save anywhere in the flow', asyn
   await page.mouse.up();
   await expect.poll(async () => (await stats(page)).selected).toBe(2);
 
+  // Send-to-back is not part of it: with every item selected it has nothing to
+  // go behind, and does nothing (canvas/arrange).
   await page.getByRole('button', { name: 'Group', exact: true }).click();
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect.poll(() => posted.some((body) => body.type === 'group.create')).toBe(true);
-  await expect.poll(() => posted.some((body) => body.type === 'item.z')).toBe(true);
 
   // At no point was anything saved: there is no such control.
   await expect(page.getByRole('button', { name: /save/i })).toHaveCount(0);

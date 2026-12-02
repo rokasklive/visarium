@@ -35,6 +35,9 @@ async function openBoard(page: Page) {
 // M06: the application asks who you are before it renders anything, so every
 // spec that reaches a route has to answer that first.
 test.beforeEach(async ({ page }) => {
+  // These measure zooming with a mouse wheel, so the wheel zooms here; a plain
+  // scroll pans by default (canvas/camera-navigation).
+  await page.addInitScript(() => localStorage.setItem('visarium.wheelZooms', 'on'));
   await signedIn(page);
 });
 
@@ -61,7 +64,7 @@ test('aggregates rather than dropping items when zoomed out', async ({ page }) =
   expect(s.rendered).toBeLessThanOrEqual(500);
 });
 
-test('wheel zooms the canvas and not the page', async ({ page }) => {
+test('with wheel zoom on, the wheel zooms the canvas and not the page', async ({ page }) => {
   const { centre } = await openBoard(page);
   const before = (await stats(page)).text;
 
