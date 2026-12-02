@@ -4,17 +4,13 @@ import {
   type CanvasItem,
   type CanvasOperationBody,
   type Centerpiece,
-  canFlip,
-  deleteItemsBodies,
   type FlipAxis,
-  flipSelection,
   type GroupId,
   type ItemId,
   isFullCrop,
   newGroupId,
   newItemId,
   newLinkId,
-  resetCrop,
   selectionBounds,
   type ViewportSize,
   worldToScreen,
@@ -29,10 +25,13 @@ import {
   useState,
 } from 'react';
 import { useUiStore } from '~/app/ui-store';
+import { keysOf } from './action-keys';
+import type { ToolbarSlot, ToolbarSlotId } from './actions';
 import { zEdge } from './canvas-toolbar';
 import { outwardAssets, writeAssetTransfer } from './capture';
 import { copyOut, dragNotice, NO_ORIGINALS, type Warm, warmOriginals } from './interchange';
 import { nativeDragReady, stageOriginal, startNativeDrag } from './native-drag';
+import { keyLabel } from './shortcuts';
 
 /**
  * Everything a person does to a selection, anchored to the selection.
@@ -105,21 +104,18 @@ export function SelectionToolbar({
   size,
   selection,
   commit,
-  setSelection,
   onOpacityPreview,
   hidden,
   labelSignal,
   collapsed,
   onToggleCollapsed,
-  cropping,
-  onToggleCrop,
+  slots,
 }: {
   doc: CanvasDocument;
   camera: Camera;
   size: ViewportSize;
   selection: ReadonlySet<ItemId>;
   commit: (...bodies: CanvasOperationBody[]) => void;
-  setSelection: (ids: Iterable<ItemId>) => void;
   /** The in-flight value, which the surface draws instead of the document's. */
   onOpacityPreview: (opacity: number | null) => void;
   /** A gesture is in flight: the bar must not follow it or cover what it moves. */
@@ -131,9 +127,8 @@ export function SelectionToolbar({
    * needs already arrives this way. */
   collapsed: boolean;
   onToggleCollapsed: () => void;
-  /** Crop mode (ADR-0029): whether it is on, and the press that turns it on or off. */
-  cropping: boolean;
-  onToggleCrop: () => void;
+  /** The controls the actions table describes for this selection (canvas/selection-toolbar). */
+  slots: Record<ToolbarSlotId, ToolbarSlot>;
 }) {
   const bar = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
@@ -250,10 +245,6 @@ export function SelectionToolbar({
   });
 
   const groupId = soleGroupId(doc, selection);
-  const framed = groupId ? (doc.group(groupId)?.frame ?? false) : false;
-  const centerpiece = centerpieceOf(doc, selection);
-  const isCenterpiece = centerpiece !== undefined && doc.centerpiece === centerpiece;
-  const collision = collisionState(doc, selection);
 
   useEffect(() => {
     if (labelSignal === 0) return;
@@ -322,20 +313,6 @@ export function SelectionToolbar({
     onOpacityPreview(null);
   };
 
-  const reorder = (toFront: boolean) => {
-    const edge = zEdge(doc);
-    let step = 1;
-    commit(
-      ...[...selection].map(
-        (itemId): CanvasOperationBody => ({
-          type: 'item.z',
-          itemId,
-          z: toFront ? edge.max + step++ : edge.min - step++,
-        }),
-      ),
-    );
-  };
-
   const confirmLabel = () => {
     const label = draft.trim();
     setLabelling(false);
@@ -363,16 +340,26 @@ export function SelectionToolbar({
   /** Desktop app only: every original is on disk, so a drag leaves as files. */
   const native = nativeDragReady(outward.map((asset) => asset.assetId));
 
-  const cropTarget = cropTargetOf(doc, selection);
-  // Text is never mirrored, so a selection with no image has nothing to flip.
-  const flippable = canFlip(doc, selection);
-  const cropped = cropTarget !== undefined && !isFullCrop(cropTarget.crop);
-
-  const runDuplicate = () => {
-    const copy = duplicateSelection(doc, selection);
-    if (copy.bodies.length === 0) return;
-    commit(...copy.bodies);
-    setSelection(copy.itemIds);
+  /** One control from the table: its name, key, reason when it cannot act, and act. */
+  const slot = (id: ToolbarSlotId, glyph: ReactNode) => {
+    const s = slots[id];
+    const keys = s.keys?.map((k) => keyLabel(k)).join(s.keys.includes('Mod') ? '' : ' ');
+    return (
+      <Button
+        key={id}
+        label={s.label}
+        hint={s.unavailable ?? s.hint ?? (keys ? `${s.label} (${keys})` : undefined)}
+        unavailable={s.unavailable !== undefined}
+        pressed={s.pressed}
+        onClick={(event) => {
+          if (s.unavailable !== undefined) return;
+          const r = event.currentTarget.getBoundingClientRect();
+          s.run({ x: r.left, y: r.bottom + 4 });
+        }}
+      >
+        {glyph}
+      </Button>
+    );
   };
 
   return (
@@ -461,7 +448,7 @@ export function SelectionToolbar({
               // synchronously inside this gesture, which is what Safari
               // requires, and only the OUTCOME arrives later.
               void copyOut(doc, selection, warm.current?.originals ?? NO_ORIGINALS).then(
-                setInterchangeNotice,
+                ({ notice }) => setInterchangeNotice(notice),
               );
             }}
           >
@@ -494,6 +481,7 @@ export function SelectionToolbar({
           ) : (
             <Button
               label="Label"
+              hint={`Label (${keysOf('label').join(' ')})`}
               onClick={() => {
                 setDraft((groupId && doc.group(groupId)?.label) || '');
                 setLabelling(true);
@@ -503,146 +491,28 @@ export function SelectionToolbar({
             </Button>
           )}
           {/*
-            Framing, which bounds what the label names. Present for every
-            selection — the order never changes — and able to act only when the
-            selection is exactly one whole group, which is what its dimness and
-            its hint say before anyone presses it. F4 is its keyboard form.
+            From here the controls come from the actions table, as the menu's
+            and the keys' do (canvas/selection-toolbar): framing, collision and
+            centerpiece; what is shown of the image; z-order; structure and
+            the copy that lands on the board. Present for every selection —
+            the order never changes — and dim, with the reason, when they
+            cannot act.
           */}
-          <Button
-            label={framed ? 'Unframe' : 'Frame'}
-            hint={groupId ? undefined : 'Select exactly one whole group to frame it'}
-            dim={!groupId}
-            pressed={framed || undefined}
-            onClick={() => {
-              if (!groupId) return;
-              commit({ type: 'group.frame', groupId, frame: !framed });
-            }}
-          >
-            <FrameIcon framed={framed} />
-          </Button>
-          {/*
-            Collision (canvas/collision): on, the board moves these aside when
-            something lands on them; off, they never move. Mixed turns all on.
-          */}
-          <Button
-            label="Collision"
-            hint={
-              collision === 'on'
-                ? 'Collision on: moved aside when something lands on it'
-                : collision === 'off'
-                  ? 'Collision off: never moved by the board'
-                  : 'Collision is mixed: turn it on for all'
-            }
-            pressed={collision === 'on' ? true : collision === 'mixed' ? 'mixed' : undefined}
-            onClick={() => commit(...collisionBodies(doc, selection, collision !== 'on'))}
-          >
-            <CollisionIcon on={collision !== 'off'} />
-          </Button>
-          {/*
-            Centerpiece (canvas/centerpiece): what the board opens on. For one
-            item or one whole group; pressed when that is the centerpiece now,
-            and pressing it then clears it.
-          */}
-          <Button
-            label={isCenterpiece ? 'Clear centerpiece' : 'Make centerpiece'}
-            hint={
-              centerpiece
-                ? isCenterpiece
-                  ? 'The board opens on this. Press to clear.'
-                  : 'Open the board on this'
-                : 'Select one item or one whole group to open the board on it'
-            }
-            dim={!centerpiece}
-            pressed={isCenterpiece || undefined}
-            onClick={() => {
-              if (!centerpiece) return;
-              commit({ type: 'board.centerpiece', target: isCenterpiece ? null : centerpiece });
-            }}
-          >
-            <CenterpieceIcon on={isCenterpiece} />
-          </Button>
+          {slot('frame', <FrameIcon framed={slots.frame.pressed === true} />)}
+          {slot('collision', <CollisionIcon on={slots.collision.pressed !== undefined} />)}
+          {slot('centerpiece', <CenterpieceIcon on={slots.centerpiece.pressed === true} />)}
           <Divider />
-
-          {/*
-            Slot 3 — what is shown of the image: the two flips, then crop and its
-            reset. Crop is present for every selection, like frame, and able to
-            act only on exactly one stored image, which its dimness says first.
-          */}
-          <Button
-            label="Flip H"
-            hint={flippable ? 'Flip H' : 'Select an image to flip it'}
-            dim={!flippable}
-            onClick={() => commit(...flipSelection(doc, selection, 'x'))}
-          >
-            <FlipIcon vertical={false} />
-          </Button>
-          <Button
-            label="Flip V"
-            hint={flippable ? 'Flip V' : 'Select an image to flip it'}
-            dim={!flippable}
-            onClick={() => commit(...flipSelection(doc, selection, 'y'))}
-          >
-            <FlipIcon vertical />
-          </Button>
-          <Button
-            label="Crop"
-            hint={
-              cropTarget
-                ? 'Crop (C) — or hold Ctrl+Alt and drag a handle'
-                : 'Select one image to crop it'
-            }
-            dim={!cropTarget}
-            pressed={cropping || undefined}
-            onClick={() => {
-              if (cropTarget) onToggleCrop();
-            }}
-          >
-            <CropIcon />
-          </Button>
-          <Button
-            label="Reset crop"
-            hint={cropped ? 'Show the whole original again' : 'Nothing is cropped'}
-            dim={!cropped}
-            onClick={() => {
-              if (!cropTarget || !cropped) return;
-              commit({ type: 'item.transform', itemId: cropTarget.id, ...resetCrop(cropTarget) });
-            }}
-          >
-            <ResetCropIcon />
-          </Button>
+          {slot('flipH', <FlipIcon vertical={false} />)}
+          {slot('flipV', <FlipIcon vertical />)}
+          {slot('crop', <CropIcon />)}
+          {slot('resetCrop', <ResetCropIcon />)}
           <Divider />
-
-          {/* Slot 4 — z-order, which left the canvas toolbar to be here. */}
-          <Button label="Front" onClick={() => reorder(true)}>
-            <StackIcon toFront />
-          </Button>
-          <Button label="Back" onClick={() => reorder(false)}>
-            <StackIcon toFront={false} />
-          </Button>
+          {slot('front', <StackIcon toFront />)}
+          {slot('back', <StackIcon toFront={false} />)}
           <Divider />
-
-          {/*
-            Slot 5 — structure, then the copy that lands on the board. A group of
-            one is permitted, which is what lets this slot be present and active
-            for every selection rather than disabled for a single item. Arrange is
-            appended AFTER group when it ships, so nothing already learned moves.
-          */}
-          <Button
-            label={groupId ? 'Ungroup' : 'Group'}
-            onClick={() => {
-              if (groupId) {
-                commit({ type: 'group.delete', groupId });
-                setSelection(selection);
-                return;
-              }
-              commit({ type: 'group.create', groupId: newGroupId(), memberIds: [...selection] });
-            }}
-          >
-            <GroupIcon grouped={groupId !== undefined} />
-          </Button>
-          <Button label="Duplicate" onClick={runDuplicate}>
-            <DuplicateIcon />
-          </Button>
+          {slot('group', <GroupIcon grouped={slots.group.label === 'Ungroup'} />)}
+          {slot('arrange', <ArrangeIcon />)}
+          {slot('duplicate', <DuplicateIcon />)}
           <Divider />
 
           {/* Slot 6 — opacity, the one control you drag rather than press. */}
@@ -660,17 +530,7 @@ export function SelectionToolbar({
             position protects it rather than colour. An X rather than a bin, for
             the reason DESIGN_SYSTEM gives about glyphs that need a legend.
           */}
-          <Button
-            label="Delete"
-            onClick={() => {
-              // The same path as the Delete key: links go as their own
-              // operations first, so one undo brings them back with the items.
-              commit(...deleteItemsBodies(doc, selection));
-              setSelection([]);
-            }}
-          >
-            <DeleteIcon />
-          </Button>
+          {slot('delete', <DeleteIcon />)}
         </>
       )}
 
@@ -998,15 +858,18 @@ function Button({
   label,
   hint,
   dim,
+  unavailable,
   pressed,
   children,
   ...drag
 }: {
-  onClick: () => void;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   label: string;
   hint?: string | undefined;
   /** Present and pressable, but with less to offer than usual — see `ready`. */
   dim?: boolean | undefined;
+  /** Present in its slot but unable to act: drawn dim, and announced as unavailable with `hint` as the reason. */
+  unavailable?: boolean | undefined;
   /** A toggle's state, made permanent the way DESIGN_SYSTEM gives ghost buttons. */
   pressed?: boolean | 'mixed' | undefined;
   children: ReactNode;
@@ -1025,6 +888,7 @@ function Button({
       onClick={onClick}
       title={hint ?? label}
       aria-label={label}
+      {...(unavailable ? { 'aria-disabled': true, 'aria-description': hint } : {})}
       {...(pressed !== undefined ? { 'aria-pressed': pressed } : {})}
       {...drag}
       className={`rounded p-1 hover:bg-surface-raised hover:text-ink ${
@@ -1032,7 +896,7 @@ function Button({
           ? 'bg-surface-raised text-ink'
           : pressed === 'mixed'
             ? 'text-ink'
-            : dim
+            : dim || unavailable
               ? 'text-ink-disabled'
               : 'text-ink-dim'
       }`}
@@ -1210,6 +1074,18 @@ function DuplicateIcon() {
     <Glyph>
       <path d="M1.5 4.5h8v8h-8z" />
       <path d="M4.5 1.5h8v8" />
+    </Glyph>
+  );
+}
+
+/** Three bars lined up on their left edge: align and distribute. */
+function ArrangeIcon() {
+  return (
+    <Glyph>
+      <path d="M1.5 1.5v11" />
+      <path d="M3.5 3.5h8" />
+      <path d="M3.5 7h5" />
+      <path d="M3.5 10.5h7" />
     </Glyph>
   );
 }

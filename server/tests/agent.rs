@@ -2972,3 +2972,44 @@ impl World {
         .clone()
     }
 }
+
+/// canvas/item-refs: what a person copies is what an agent reads. The web client
+/// takes its refs from the snapshot, so the two must name the same things.
+#[tokio::test]
+async fn the_snapshot_and_board_read_use_the_same_refs() {
+    let w = world().await;
+    let id: String = sqlx::query_scalar("SELECT id FROM canvas WHERE title = 'Offline sync'")
+        .fetch_one(&w.app.db)
+        .await
+        .unwrap();
+    let snap = visarium::boards::snapshot_of(&w.app.db, &id)
+        .await
+        .ok()
+        .unwrap();
+    let mut seen = 0;
+    for thing in ["items", "groups"] {
+        for one in snap[thing].as_array().unwrap() {
+            let r = one["ref"].as_str().unwrap();
+            // Agents read an item by its ref, and a group by focusing the board on it.
+            let (tool, args) = if thing == "items" {
+                ("item_read", json!({ "board": "Offline sync", "ref": r }))
+            } else {
+                ("board_read", json!({ "board": "Offline sync", "focus": r }))
+            };
+            let read = w.ok(tool, args).await;
+            assert!(read.contains(r), "{r}: {read}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 3);
+    let board = w.ok("board_read", json!({ "board": "Offline sync" })).await;
+    for one in snap["items"].as_array().unwrap() {
+        let r = one["ref"].as_str().unwrap();
+        assert!(
+            board
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|t| t == r),
+            "{r} in {board}"
+        );
+    }
+}

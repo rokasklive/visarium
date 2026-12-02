@@ -18,6 +18,7 @@ import { useUiStore } from '~/app/ui-store';
 import { GENERATED_BOARDS } from '~/features/canvas/board-fixture';
 import { LibraryPanel } from '~/features/library/library-panel';
 import { ConfirmButton } from './confirm-button';
+import { InlineName } from './inline-name';
 import { Wordmark } from './wordmark';
 
 /**
@@ -226,6 +227,7 @@ function Sidebar() {
   const onBoard = useMatchRoute()({ to: '/boards/$boardId' }) !== false;
   const create = useCreateCollection();
   const rename = useRenameCollection();
+  const [renamingCollection, setRenamingCollection] = useState<string | null>(null);
   const remove = useDeleteCollection();
   const [name, setName] = useState('');
   const navigate = useNavigate();
@@ -281,15 +283,25 @@ function Sidebar() {
           <ul className="max-h-[40vh] overflow-y-auto">
             {collections.data?.map((collection) => (
               <li key={collection.id} className="group flex items-center gap-1 py-0.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void navigate({ to: '/library', search: { collection: collection.id } })
-                  }
-                  className="min-w-0 flex-1 truncate text-left text-ink-dim hover:text-ink"
-                >
-                  {collection.name}
-                </button>
+                {renamingCollection === collection.id ? (
+                  <InlineName
+                    value={collection.name}
+                    label="Collection name"
+                    className="flex-1 text-[12px]"
+                    onSave={(name) => rename.mutate({ id: collection.id, name })}
+                    onDone={() => setRenamingCollection(null)}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void navigate({ to: '/library', search: { collection: collection.id } })
+                    }
+                    className="min-w-0 flex-1 truncate text-left text-ink-dim hover:text-ink"
+                  >
+                    {collection.name}
+                  </button>
+                )}
                 {/* Live text, so `ink-dim`: `ink-disabled` is for controls that are off. */}
                 <span className="shrink-0 tabular-nums text-[11px] text-ink-dim">
                   {collection.assetCount}
@@ -297,12 +309,7 @@ function Sidebar() {
                 <button
                   type="button"
                   aria-label={`Rename ${collection.name}`}
-                  onClick={() => {
-                    const next = globalThis.prompt('Rename collection', collection.name)?.trim();
-                    if (next && next !== collection.name) {
-                      rename.mutate({ id: collection.id, name: next });
-                    }
-                  }}
+                  onClick={() => setRenamingCollection(collection.id)}
                   className="shrink-0 text-[11px] text-ink-dim opacity-0 hover:text-ink group-hover:opacity-100 group-focus-within:opacity-100"
                 >
                   rename

@@ -8,7 +8,7 @@
  * library, which nothing outside the computer can reach.
  */
 
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { absoluteLink } from '~/api/accounts';
 import { useSession } from '~/api/session';
 import { useCreateShare, useRevokeShare, useShares } from '~/api/sharing';
@@ -25,10 +25,27 @@ export function ShareButton({ boardId }: { boardId: string }) {
   const session = useSession();
   const [open, setOpen] = useState(false);
   const viewers = useUiStore((s) => s.linkViewers);
+  const wrap = useRef<HTMLDivElement | null>(null);
+  // Esc or a press outside closes the panel, like any other popover.
+  useEffect(() => {
+    if (!open) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    const press = (e: PointerEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener('keydown', key);
+    window.addEventListener('pointerdown', press);
+    return () => {
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('pointerdown', press);
+    };
+  }, [open]);
   if (!session.data?.sharingEnabled) return null;
 
   return (
-    <div className="absolute top-2 right-2 z-10 flex flex-col items-end">
+    <div ref={wrap} className="flex flex-col items-end">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}

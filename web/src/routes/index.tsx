@@ -9,6 +9,7 @@ import {
 } from '~/api/boards';
 import { useUiStore } from '~/app/ui-store';
 import { ConfirmButton } from '~/components/confirm-button';
+import { InlineName } from '~/components/inline-name';
 
 export const Route = createFileRoute('/')({ component: BoardsIndex });
 
@@ -26,6 +27,7 @@ function BoardsIndex() {
   const create = useCreateBoard();
   const duplicate = useDuplicateBoard();
   const rename = useRenameBoard();
+  const [renaming, setRenaming] = useState<string | null>(null);
   const remove = useDeleteBoard();
   const navigate = useNavigate();
   const [title, setTitle] = useState('');
@@ -91,19 +93,26 @@ function BoardsIndex() {
       <ul>
         {boards.data?.map((board) => (
           <li key={board.id} className="group flex items-center gap-2 border-b border-line py-2">
-            <Link
-              to="/boards/$boardId"
-              params={{ boardId: board.id }}
-              className="flex-1 truncate text-ink underline-offset-2 hover:underline"
-            >
-              {board.title}
-            </Link>
+            {renaming === board.id ? (
+              <InlineName
+                value={board.title}
+                label="Board name"
+                className="flex-1"
+                onSave={(title) => rename.mutate({ id: board.id, title })}
+                onDone={() => setRenaming(null)}
+              />
+            ) : (
+              <Link
+                to="/boards/$boardId"
+                params={{ boardId: board.id }}
+                className="flex-1 truncate text-ink underline-offset-2 hover:underline"
+              >
+                {board.title}
+              </Link>
+            )}
             <button
               type="button"
-              onClick={() => {
-                const next = globalThis.prompt('Rename board', board.title)?.trim();
-                if (next && next !== board.title) rename.mutate({ id: board.id, title: next });
-              }}
+              onClick={() => setRenaming(board.id)}
               className="text-ink-dim opacity-0 hover:text-ink group-hover:opacity-100 group-focus-within:opacity-100"
             >
               rename

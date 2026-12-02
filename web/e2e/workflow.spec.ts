@@ -507,12 +507,10 @@ test('the whole loop: build a board, live in it, come back, and clean up', async
   // Three of the four are on the board; one is not, and the grid says which.
   await expect(page.getByText('unused').first()).toBeVisible();
 
-  page.once('dialog', () => {});
-  await page.evaluate(() => {
-    window.prompt = () => 'kitchen-north-light.png';
-  });
   await cells.first().locator('button').first().click();
   await page.getByRole('button', { name: 'rename' }).click();
+  await page.getByRole('textbox', { name: 'Image name' }).fill('kitchen-north-light.png');
+  await page.keyboard.press('Enter');
   await expect(page.getByRole('img', { name: 'kitchen-north-light.png' })).toBeVisible();
 
   // Sorting by name is a first page, not a continuation of the old cursor.

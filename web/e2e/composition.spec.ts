@@ -373,6 +373,7 @@ test('the same slots in the same order, whatever is selected', async ({ page }) 
     'Front',
     'Back',
     'Group',
+    'Arrange',
     'Duplicate',
     'Delete',
     'Hide tools',
@@ -602,6 +603,8 @@ test('neighbouring group labels yield to each other far out and both show up clo
     );
   await expect.poll(labels).toBe(2);
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // The wheel zooms by setting; a plain scroll pans (canvas/camera-navigation).
+  await page.evaluate(() => localStorage.setItem('visarium.wheelZooms', 'on'));
   for (let i = 0; i < 12; i++) await page.mouse.wheel(0, 400);
   await expect.poll(labels).toBe(1);
 });

@@ -45,9 +45,11 @@ import {
   sameAnchor,
   scaleSelection,
   screenToWorld,
+  selectionBounds,
   selectionState,
   shownAppearance,
   slideCrop,
+  snapBox,
   TEXT_SCALE_MAX,
   TEXT_SCALE_MIN,
   type Transform,
@@ -59,7 +61,10 @@ import {
   type VisibleItem,
   visibleEdges,
   visibleWorldRect,
+  worldToScreen,
   zoomAt,
+  zStep,
+  zToEdge,
 } from '@visarium/canvas-core';
 import {
   type AggregateContext,
@@ -73,6 +78,7 @@ import {
 import Konva from 'konva';
 import {
   Fragment,
+  type ReactNode,
   Suspense,
   useCallback,
   useEffect,
@@ -96,14 +102,30 @@ import { assetsById } from '~/api/assets';
 import { loadSnapshotInto, reportElements } from '~/api/boards';
 import { type SessionState, sessionKey } from '~/api/session';
 import { loadSharedSnapshotInto } from '~/api/sharing';
+import { getDevicePref, setDevicePref } from '~/app/device-prefs';
 import { useTheme } from '~/app/theme';
 import { useUiStore } from '~/app/ui-store';
 import { DEVTOOLS, INSPECTOR_WIDTH } from '~/devtools';
 import { Inspector } from '../inspector/load';
 import { OpLog } from '../inspector/log';
+import {
+  type ActionHost,
+  arrangeGroups,
+  bundleMenu,
+  emptyMenu,
+  group,
+  itemMenu,
+  linkMenu,
+  type MenuGroup,
+  refsOf,
+  taskMenu,
+  toolbarSlots,
+  ungroup,
+} from './actions';
 import { installBench, noteRender } from './bench';
 import { useBitmaps } from './bitmap-cache';
 import { BoardSync } from './board-sync';
+import { WHEEL_ZOOMS_KEY, wheelPixels, ZOOM_STEP } from './camera-keys';
 import { canvasTheme } from './canvas-theme';
 import { CanvasToolbar, useLinksOnFocus, zEdge } from './canvas-toolbar';
 import {
@@ -115,8 +137,9 @@ import {
   readCapture,
   readTransfer,
 } from './capture';
+import { ContextMenu } from './context-menu';
 import { useGifs } from './gif';
-import { copyOut, NO_ORIGINALS } from './interchange';
+import { copyOut, NO_ORIGINALS, NOTICES } from './interchange';
 import { nameBlock } from './objects/blocks';
 import { type Block, type Layout, noteHtml } from './objects/layout';
 import {
@@ -149,6 +172,7 @@ import {
   remoteSelectionMarks,
 } from './presence-layer';
 import { agentIsWorking, BoardRealtime, EMPTY_PRESENCE, type RemotePresence } from './realtime';
+import { refFor } from './refs';
 import { fallbackText, findResults, type SearchTarget, targetKey } from './search';
 import { SearchBar } from './search-bar';
 import { SearchMarks } from './search-marks';
@@ -159,7 +183,7 @@ import {
   SelectionToolbar,
   soleGroupId,
 } from './selection-toolbar';
-import { ShortcutLegend } from './shortcut-legend';
+import { LEGEND_KEY, ShortcutLegend } from './shortcut-legend';
 import { SpaceTap } from './shortcuts';
 import { type UploadedAsset, UploadQueue } from './upload';
 
@@ -175,6 +199,21 @@ import { type UploadedAsset, UploadQueue } from './upload';
  *  3. Motion during a gesture is Konva's; the document only hears the result.
  *     A React state update per pointermove is how the frame budget is lost.
  */
+
+/** A selection as a comparable key, to tell when it changed under an open menu. */
+const keyOf = (ids: Iterable<ItemId>) => [...ids].sort().join();
+
+/** What the context menu was opened on. */
+type MenuTarget =
+  | { kind: 'empty' }
+  | { kind: 'items'; under?: { itemId: ItemId; element: string | null } }
+  | { kind: 'link'; linkId: LinkId }
+  | { kind: 'links'; linkId: LinkId; count: number }
+  | { kind: 'task'; itemId: ItemId; taskId: string }
+  | { kind: 'arrange' };
+
+/** How close, in screen pixels, an edge or centre must come to snap (canvas/arrange). */
+const SNAP_PX = 6;
 
 const IMAGE_LODS = new Set<string>([ItemLod.FULL, ItemLod.PREVIEW, ItemLod.THUMBNAIL]);
 
@@ -294,6 +333,7 @@ export function CanvasSurface({
   bitmapBudgetBytes,
   boardId,
   readOnly = false,
+  corner,
 }: {
   doc: CanvasDocument;
   width: number;
@@ -313,6 +353,8 @@ export function CanvasSurface({
    * receive-only one, and nothing is persisted, so there is no queue.
    */
   readOnly?: boolean;
+  /** What the board's route puts in the top-right corner, beside who is here. */
+  corner?: ReactNode;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   /** Dev builds: the inspector beside the board, which gives up its width. */
@@ -695,6 +737,8 @@ export function CanvasSurface({
   });
   /** Where the pointer last was over the board, for a paste to land under it (spec). */
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
+  /** Where a paste from the menu goes, only while that paste is being handled. */
+  const pastePoint = useRef<{ x: number; y: number } | null>(null);
   /** A press that began on a control inside an object: it must not become a drag. */
   const controlPress = useRef<ItemId | null>(null);
 
@@ -1142,7 +1186,7 @@ export function CanvasSurface({
         if (!text.trim()) return;
         event.preventDefault();
         const { camera: c, size: z } = view.current;
-        const at = lastPointer.current ?? { x: z.width / 2, y: z.height / 2 };
+        const at = pastePoint.current ?? lastPointer.current ?? { x: z.width / 2, y: z.height / 2 };
         placeObjects.current([classifyText(text)], screenToWorld(c, z, at));
         return;
       }
@@ -1152,7 +1196,8 @@ export function CanvasSurface({
       if (arrival.kind === 'ids' && isTyping(event.target)) return;
       event.preventDefault();
       const { width: w, height: h } = view.current.size;
-      const at = { x: w / 2, y: h / 2 };
+      // Paste here says where; a plain paste of an image goes mid-view, as ever.
+      const at = pastePoint.current ?? { x: w / 2, y: h / 2 };
       // Pasting what Visarium copied must not re-upload it. `readTransfer` puts
       // our own payload ahead of the image the clipboard also carries, which is
       // the same rule the drop handler above has always had — it just had
@@ -1312,6 +1357,15 @@ export function CanvasSurface({
       const adjust = adjustmentFor(event);
       if (adjust) {
         adjustRef.current(adjust, event.deltaY);
+        return;
+      }
+
+      // A plain scroll pans: two fingers on a trackpad move the board under
+      // them (canvas/camera-navigation). A pinch arrives as ctrl+wheel and
+      // zooms; a mouse user can make the plain wheel zoom in Settings.
+      if (!event.ctrlKey && !getDevicePref(WHEEL_ZOOMS_KEY, false)) {
+        const { dx, dy } = wheelPixels(event, box.height);
+        setCamera((c) => panBy(c, -dx, -dy));
         return;
       }
 
@@ -1558,6 +1612,65 @@ export function CanvasSurface({
         toggleLinksOnFocus.current();
         return;
       }
+      // The context menu from the keyboard (canvas/context-menu).
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        event.preventDefault();
+        openMenuFromKeysRef.current();
+        return;
+      }
+      // `?` shows or hides the legend (canvas/shortcut-legend).
+      if (!mod && event.key === '?') {
+        event.preventDefault();
+        setDevicePref(LEGEND_KEY, !getDevicePref(LEGEND_KEY, true));
+        return;
+      }
+      // Zoom keys about the view's centre (canvas/camera-navigation). `0` is
+      // 100% only with nothing selected: with a selection it is opacity.
+      if (!mod && !event.altKey && (event.key === '+' || event.key === '=' || event.key === '-')) {
+        event.preventDefault();
+        const factor = event.key === '-' ? 1 / ZOOM_STEP : ZOOM_STEP;
+        const vs = view.current.size;
+        setCamera((c) => zoomAt(c, vs, { x: vs.width / 2, y: vs.height / 2 }, c.zoom * factor));
+        return;
+      }
+      if (!mod && !event.altKey && event.key === '0' && selection.size === 0) {
+        event.preventDefault();
+        const vs = view.current.size;
+        setCamera((c) => zoomAt(c, vs, { x: vs.width / 2, y: vs.height / 2 }, 1));
+        return;
+      }
+      if (selection.size > 0 && !readOnly) {
+        // Grouping and stacking (canvas/arrange). Brackets by physical key, so
+        // Shift reads the same on every layout.
+        const h = hostRef.current();
+        if (mod && event.key.toLowerCase() === 'g') {
+          event.preventDefault();
+          if (event.shiftKey) ungroup(h, selection);
+          else group(h, selection);
+          return;
+        }
+        if (
+          !mod &&
+          !event.altKey &&
+          (event.code === 'BracketRight' || event.code === 'BracketLeft')
+        ) {
+          event.preventDefault();
+          const up = event.code === 'BracketRight';
+          commit(
+            ...(event.shiftKey
+              ? zToEdge(doc, selection, up ? 'front' : 'back')
+              : zStep(doc, selection, up ? 'forward' : 'backward')),
+          );
+          return;
+        }
+      }
+      // `R` copies the selection's refs (canvas/item-refs).
+      if (!mod && !event.altKey && event.key.toLowerCase() === 'r' && selection.size > 0) {
+        event.preventDefault();
+        const refs = refsOf(hostRef.current(), selection);
+        if (refs.every((r) => r !== undefined)) copyTextRef.current(refs.join(' '));
+        return;
+      }
       if (event.key === 'Delete' || event.key === 'Backspace') {
         if (selectedLink && !readOnly) {
           event.preventDefault();
@@ -1632,6 +1745,11 @@ export function CanvasSurface({
           setSelection(copy.itemIds);
           return;
         }
+        if (mod && event.key.toLowerCase() === 'x' && !readOnly) {
+          event.preventDefault();
+          hostRef.current().cut(selection);
+          return;
+        }
         if (mod && event.key.toLowerCase() === 'c' && !readOnly) {
           /*
            * The keyboard half of take out. Dragging has no keyboard form, so
@@ -1647,7 +1765,7 @@ export function CanvasSurface({
            * to nothing else — and the notice states what was carried either way.
            */
           event.preventDefault();
-          void copyOut(doc, selection, NO_ORIGINALS).then(setInterchangeNotice);
+          hostRef.current().copy(selection);
           return;
         }
       }
@@ -1698,7 +1816,6 @@ export function CanvasSurface({
     selectAll,
     selection,
     setCropItemId,
-    setInterchangeNotice,
     setSelection,
     selectedLink,
   ]);
@@ -1966,6 +2083,346 @@ export function CanvasSurface({
     }
     setSelection([]);
     setSelectedLink(near.link.id);
+  };
+
+  /**
+   * A link started from the menu rather than by Alt-drag (canvas/links): drawn
+   * from its source to the pointer until the next primary press, which lands it
+   * on the anchor there or, over empty board, cancels it. Esc cancels too.
+   */
+  const startPendingLink = (itemId: ItemId, element: string | null) => {
+    const stage = stageRef.current;
+    const item = doc.item(itemId);
+    if (!stage || !item || readOnly) return;
+    const from: Anchor = { itemId, element };
+    linkDraft.current = {
+      from,
+      pointer: { x: item.transform.x, y: item.transform.y },
+      target: null,
+    };
+    const move = (ev: PointerEvent) => {
+      const draft = linkDraft.current;
+      if (!draft) return;
+      stage.setPointersPositions(ev);
+      const at = stage.getRelativePointerPosition();
+      if (!at) return;
+      const target = anchorUnder(at);
+      draft.pointer = at;
+      draft.target = target && !sameAnchor(target, from) ? target : null;
+      linkShape.current?.getLayer()?.batchDraw();
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('keydown', key, true);
+      linkDraft.current = null;
+      redraw();
+    };
+    const press = (ev: PointerEvent) => {
+      if (ev.button !== 0) return;
+      // The press is the link's end, not a selection or a drag on the board.
+      ev.preventDefault();
+      ev.stopPropagation();
+      move(ev);
+      const target = linkDraft.current?.target ?? null;
+      end();
+      if (!target) return;
+      const linkId = newLinkId();
+      commit({
+        type: 'link.add',
+        linkId,
+        from,
+        to: target,
+        linkType: defaultLinkType(item.content),
+      });
+      setSelection([]);
+      setSelectedLink(linkId);
+    };
+    const key = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      end();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('keydown', key, true);
+    redraw();
+  };
+
+  /** Link two selected items, the first selected as the source, unless that link exists. */
+  const linkPair = (a: ItemId, b: ItemId): boolean => {
+    const from = doc.item(a);
+    if (!from || !doc.item(b)) return false;
+    const linkType = defaultLinkType(from.content);
+    for (const l of doc.links()) {
+      if (
+        l.from.itemId === a &&
+        l.to.itemId === b &&
+        !l.from.element &&
+        !l.to.element &&
+        l.linkType === linkType
+      )
+        return false;
+    }
+    const linkId = newLinkId();
+    commit({
+      type: 'link.add',
+      linkId,
+      from: { itemId: a, element: null },
+      to: { itemId: b, element: null },
+      linkType,
+    });
+    return true;
+  };
+
+  /**
+   * The context menu (canvas/context-menu): what it is for, where it opened in
+   * the window and on the board, and what was true when it opened, so a change
+   * of selection or camera can close it.
+   */
+  const [menu, setMenu] = useState<{
+    target: MenuTarget;
+    client: { x: number; y: number };
+    world: { x: number; y: number };
+    selectionKey: string;
+    camera: Camera;
+  } | null>(null);
+
+  /** Opens the menu for whatever is at a board point (right-click). */
+  const openMenuAt = (world: { x: number; y: number }, client: { x: number; y: number }) => {
+    const anchor = anchorUnder(world);
+    let target: MenuTarget;
+    if (anchor) {
+      const item = doc.item(anchor.itemId);
+      if (item?.content.kind === 'checklist' && anchor.element) {
+        target = { kind: 'task', itemId: anchor.itemId, taskId: anchor.element };
+      } else {
+        target = {
+          kind: 'items',
+          under: { itemId: anchor.itemId, element: anchor.element ?? null },
+        };
+      }
+    } else {
+      const near = linkNear(drawnLinks.current, world, 8 / camera.zoom);
+      if (near && near.count === 1) {
+        setSelection([]);
+        setSelectedLink(near.link.id);
+        target = { kind: 'link', linkId: near.link.id };
+      } else if (near) {
+        // One line standing for several links: its menu is about the bundle.
+        target = { kind: 'links', linkId: near.link.id, count: near.count };
+      } else {
+        target = { kind: 'empty' };
+      }
+    }
+    // Read again: opening a link's menu has just cleared the selection.
+    const now = useUiStore.getState().selectedItemIds as ReadonlySet<ItemId>;
+    setMenu({ target, client, world, selectionKey: keyOf(now), camera });
+  };
+
+  /** Opens the menu from the keyboard, beside the selection or mid-view. */
+  const openMenuFromKeys = () => {
+    const container = containerRef.current;
+    if (!container) return;
+    const box = container.getBoundingClientRect();
+    const live = useUiStore.getState().selectedItemIds as ReadonlySet<ItemId>;
+    const bounds = live.size > 0 ? selectionBounds(doc, live) : undefined;
+    const screen = bounds
+      ? worldToScreen(camera, size, { x: bounds.maxX, y: bounds.minY })
+      : { x: size.width / 2, y: size.height / 2 };
+    const world = screenToWorld(camera, size, screen);
+    setMenu({
+      target: live.size > 0 ? { kind: 'items' } : { kind: 'empty' },
+      client: { x: box.left + screen.x, y: box.top + screen.y },
+      world,
+      selectionKey: keyOf(live),
+      camera,
+    });
+  };
+  const openMenuFromKeysRef = useRef(openMenuFromKeys);
+  openMenuFromKeysRef.current = openMenuFromKeys;
+
+  // A menu opened for one selection and one view closes when either changes.
+  useEffect(() => {
+    if (!menu) return;
+    if (menu.camera !== camera || keyOf(selection) !== menu.selectionKey) setMenu(null);
+  }, [menu, camera, selection]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener('blur', close);
+    return () => window.removeEventListener('blur', close);
+  }, [menu]);
+
+  /**
+   * Why Paste cannot act, when that can be known without asking: the browser's
+   * permission prompt must not appear because a menu was opened. Unknown leaves
+   * Paste enabled, and the press itself asks.
+   */
+  const [pasteBlocked, setPasteBlocked] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (!menu) return;
+    if (typeof navigator.clipboard?.read !== 'function') {
+      setPasteBlocked('No clipboard on this origin');
+      return;
+    }
+    let live = true;
+    setPasteBlocked(undefined);
+    void (async () => {
+      try {
+        const { state } = await navigator.permissions.query({
+          name: 'clipboard-read' as PermissionName,
+        });
+        if (state === 'denied' && live) setPasteBlocked('The browser blocks clipboard access');
+        if (state !== 'granted') return;
+        const entries = await navigator.clipboard.read();
+        const texts = await Promise.all(
+          entries
+            .filter((e) => e.types.includes('text/plain'))
+            .map(async (e) => (await e.getType('text/plain')).text()),
+        );
+        const image = entries.some((e) => e.types.some((t) => t.startsWith('image/')));
+        if (live && !image && !texts.some((t) => t.trim())) {
+          setPasteBlocked('Nothing on the clipboard to paste');
+        }
+      } catch {
+        // Not knowable here (WebKit has no such query): leave it to the press.
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [menu]);
+
+  const imagePicker = useRef<HTMLInputElement | null>(null);
+  const pickAt = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  /** What the menu's entries act through. */
+  const host = (): ActionHost => {
+    const container = containerRef.current;
+    const box = container?.getBoundingClientRect();
+    const screen =
+      menu && box ? { x: menu.client.x - box.left, y: menu.client.y - box.top } : undefined;
+    const world = menu?.world ?? { x: 0, y: 0 };
+    return {
+      doc,
+      readOnly,
+      commit,
+      setSelection: (ids) => setSelection([...ids]),
+      frameView,
+      openLabel: () => setLabelSignal((n) => n + 1),
+      toggleCrop: (item) => setCropItemId(item.id),
+      editSource: (item) => {
+        objectEditing.doubleClick(item);
+      },
+      duplicate: (ids) => {
+        const copy = duplicateSelection(doc, ids);
+        if (copy.bodies.length === 0) return;
+        commit(...copy.bodies);
+        setSelection(copy.itemIds);
+      },
+      copy: (ids) => {
+        void copyOut(doc, ids, NO_ORIGINALS).then(({ notice }) => setInterchangeNotice(notice));
+      },
+      // Deletes only what the clipboard now holds: a copy that failed, or an
+      // image still uploading, leaves everything where it is.
+      cut: (ids) => {
+        const taken = new Set(ids);
+        void copyOut(doc, taken, NO_ORIGINALS).then(({ notice, carried }) => {
+          setInterchangeNotice(notice);
+          if (!carried) return;
+          commit(...deleteItemsBodies(doc, taken));
+          const left = [...useUiStore.getState().selectedItemIds].filter(
+            (id) => !taken.has(id as ItemId),
+          );
+          setSelection(left as ItemId[]);
+        });
+      },
+      pasteBlocked,
+      pasteAt: () => void pasteFromClipboard(screen),
+      copyRefs: (refs) => copyText(refs.join(' ')),
+      refOf: (itemId, element) => refFor(doc, itemId, element),
+      startLinkFrom: startPendingLink,
+      linkPair,
+      newObjectAt: (kind) => {
+        if (kind === 'note') objectEditing.startNewNote(world);
+        else if (kind === 'checklist') objectEditing.newChecklist(world);
+        else objectEditing.newDiagram(world);
+      },
+      addImages: () => {
+        if (screen) pickAt.current = screen;
+        imagePicker.current?.click();
+      },
+      selectAll,
+      linksOnFocus,
+      toggleLinksOnFocus: () => toggleLinksOnFocus.current(),
+    };
+  };
+
+  /** Copies text to the clipboard, or says why it could not. */
+  const copyText = (text: string) => {
+    if (!navigator.clipboard?.writeText) {
+      setInterchangeNotice(NOTICES.textUnavailable);
+      return;
+    }
+    navigator.clipboard.writeText(text).catch(() => setInterchangeNotice(NOTICES.refused));
+  };
+
+  const hostRef = useRef(host);
+  hostRef.current = host;
+  const copyTextRef = useRef(copyText);
+  copyTextRef.current = copyText;
+
+  /** Reads the system clipboard and hands it to the ordinary paste path. */
+  const pasteFromClipboard = async (at: { x: number; y: number } | undefined) => {
+    if (typeof navigator.clipboard?.read !== 'function') {
+      setInterchangeNotice(NOTICES.textUnavailable);
+      return;
+    }
+    try {
+      const transfer = new DataTransfer();
+      for (const entry of await navigator.clipboard.read()) {
+        for (const type of entry.types) {
+          const blob = await entry.getType(type);
+          if (type.startsWith('text/')) transfer.setData(type, await blob.text());
+          else
+            transfer.items.add(new File([blob], `pasted.${type.split('/')[1] ?? 'bin'}`, { type }));
+        }
+      }
+      // Handled synchronously, so the point is this paste's and no later one's.
+      pastePoint.current = at ?? null;
+      window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true }));
+      pastePoint.current = null;
+    } catch {
+      setInterchangeNotice(NOTICES.pasteRefused);
+    }
+  };
+
+  /** The groups for the open menu, built from what is true now. */
+  const menuGroups = (): MenuGroup[] => {
+    if (!menu) return [];
+    const h = host();
+    const t = menu.target;
+    if (t.kind === 'empty') return emptyMenu(h);
+    if (t.kind === 'link') {
+      const d = drawnLinks.current.find((x) => x.link.id === t.linkId);
+      return d ? linkMenu(h, d.link, () => setSelectedLink(null)) : [];
+    }
+    if (t.kind === 'links') {
+      const d = drawnLinks.current.find((x) => x.link.id === t.linkId);
+      return d ? bundleMenu(h, d.link, t.count) : [];
+    }
+    if (t.kind === 'task') {
+      const item = doc.item(t.itemId);
+      const me = (queryClient.getQueryData(sessionKey) as SessionState | undefined)?.user?.id;
+      return item
+        ? taskMenu(h, item, t.taskId, () => (me ? { by: me, at: new Date().toISOString() } : {}))
+        : [];
+    }
+    const live = useUiStore.getState().selectedItemIds as ReadonlySet<ItemId>;
+    if (t.kind === 'arrange') return arrangeGroups(h, live);
+    return live.size > 0 ? itemMenu(h, live, t.under) : emptyMenu(h);
   };
 
   const onLinkHover = () => {
@@ -2409,6 +2866,70 @@ export function CanvasSurface({
     const touched = dragOrigins.current.size > 0 ? [...dragOrigins.current.keys()] : [item.id];
     startGroupDrag(new Set(touched));
     claim(touched);
+    snapStart(touched);
+  };
+
+  /**
+   * Snapping while moving (canvas/arrange): what the moving set started as,
+   * and the visible items it can snap to, found once when the drag begins.
+   */
+  const snap = useRef<{ start: Rect; others: Rect[] } | null>(null);
+  const guideX = useRef<Konva.Line | null>(null);
+  const guideY = useRef<Konva.Line | null>(null);
+  const snapStart = (moving: readonly ItemId[]) => {
+    const chosen = new Set<string>(moving);
+    const start = unionRects(
+      moving.flatMap((id) => {
+        const it = doc.item(id);
+        return it ? [transformBounds(it.transform)] : [];
+      }),
+    );
+    if (!start) {
+      snap.current = null;
+      return;
+    }
+    // ponytail: the 500 nearest visible items; a dense board snaps to what is near, not to all of it.
+    const centre = { x: (start.minX + start.maxX) / 2, y: (start.minY + start.maxY) / 2 };
+    const others = doc.index
+      .search(visibleWorldRect(camera, size))
+      .filter((id) => !chosen.has(id))
+      .flatMap((id) => {
+        const it = doc.item(id);
+        return it ? [transformBounds(it.transform)] : [];
+      })
+      .sort(
+        (a, b) =>
+          Math.hypot((a.minX + a.maxX) / 2 - centre.x, (a.minY + a.maxY) / 2 - centre.y) -
+          Math.hypot((b.minX + b.maxX) / 2 - centre.x, (b.minY + b.maxY) / 2 - centre.y),
+      )
+      .slice(0, 500);
+    snap.current = { start, others };
+  };
+  /** The snapped delta for a raw one, drawing or hiding the guides. ⌘/Ctrl held: no snap. */
+  const snapDelta = (dx: number, dy: number, free: boolean) => {
+    const s0 = snap.current;
+    const hide = () => {
+      guideX.current?.visible(false);
+      guideY.current?.visible(false);
+      guideX.current?.getLayer()?.batchDraw();
+      return { dx, dy };
+    };
+    if (!s0 || free || s0.others.length === 0) return hide();
+    const moved = {
+      minX: s0.start.minX + dx,
+      minY: s0.start.minY + dy,
+      maxX: s0.start.maxX + dx,
+      maxY: s0.start.maxY + dy,
+    };
+    const result = snapBox(moved, s0.others, SNAP_PX / camera.zoom);
+    const vx = result.guides.find((g) => g.axis === 'x');
+    const vy = result.guides.find((g) => g.axis === 'y');
+    guideX.current?.visible(vx !== undefined);
+    if (vx) guideX.current?.points([vx.at, vx.from, vx.at, vx.to]);
+    guideY.current?.visible(vy !== undefined);
+    if (vy) guideY.current?.points([vy.from, vy.at, vy.to, vy.at]);
+    guideX.current?.getLayer()?.batchDraw();
+    return { dx: dx + result.dx, dy: dy + result.dy };
   };
 
   /** Siblings follow imperatively — no React render per pointermove. */
@@ -2438,7 +2959,14 @@ export function CanvasSurface({
       if (current) moved.set(id, { ...current.transform, x, y });
     };
 
+    const free = e.evt.metaKey || e.evt.ctrlKey;
     if (!origin) {
+      const snapped = snapDelta(
+        e.target.x() - item.transform.x,
+        e.target.y() - item.transform.y,
+        free,
+      );
+      e.target.position({ x: item.transform.x + snapped.dx, y: item.transform.y + snapped.dy });
       at(item.id, e.target.x(), e.target.y());
       markAt(item.id, e.target.x(), e.target.y());
       moveGroupDrag(e.target.x() - item.transform.x, e.target.y() - item.transform.y);
@@ -2446,8 +2974,8 @@ export function CanvasSurface({
       previewFrames(moved);
       return;
     }
-    const dx = e.target.x() - origin.x;
-    const dy = e.target.y() - origin.y;
+    const { dx, dy } = snapDelta(e.target.x() - origin.x, e.target.y() - origin.y, free);
+    e.target.position({ x: origin.x + dx, y: origin.y + dy });
     moveGroupDrag(dx, dy);
     at(item.id, e.target.x(), e.target.y());
     // The selection outline is its own node so it keeps full strength over a
@@ -2477,6 +3005,8 @@ export function CanvasSurface({
 
   const onDragEnd = (item: CanvasItem) => {
     draggingItem.current = null;
+    snap.current = null;
+    snapDelta(0, 0, true);
     // A press that was for a control or a link: its drag was stopped at once,
     // and there is nothing to commit.
     if (controlPress.current === item.id) return;
@@ -2551,6 +3081,7 @@ export function CanvasSurface({
     setGesturing(true);
     const anchor = transformerRef.current?.getActiveAnchor() ?? '';
     transformAnchor.current = anchor;
+    snapStart([...selection]);
     if (!cropping || !cropTarget || anchor.startsWith('rotater')) return;
     const frame = cropFrame(cropTarget);
     cropGesture.current = {
@@ -2639,7 +3170,49 @@ export function CanvasSurface({
     previewNow(new Map([[g.item.id, g.last.transform]]));
   };
 
+  /**
+   * A resize handle snaps to other items' edges and centres (canvas/arrange):
+   * the anchor's point, in the stage's absolute pixels, is moved onto the
+   * nearest line within reach. Rotation and crop keep their own feel.
+   */
+  const snapAnchor = (
+    _old: { x: number; y: number },
+    next: { x: number; y: number },
+    evt: MouseEvent,
+  ): { x: number; y: number } => {
+    const stage = stageRef.current;
+    const s0 = snap.current;
+    const anchor = transformAnchor.current;
+    if (!stage || !s0 || cropping || anchor.startsWith('rotater') || evt.metaKey || evt.ctrlKey) {
+      return next;
+    }
+    const k = stage.scaleX();
+    const world = { x: (next.x - stage.x()) / k, y: (next.y - stage.y()) / k };
+    const reach = SNAP_PX / k;
+    const nearest = (v: number, lines: number[]) => {
+      let best: number | undefined;
+      for (const l of lines)
+        if (
+          Math.abs(l - v) <= reach &&
+          (best === undefined || Math.abs(l - v) < Math.abs(best - v))
+        )
+          best = l;
+      return best;
+    };
+    const xs = s0.others.flatMap((r) => [r.minX, (r.minX + r.maxX) / 2, r.maxX]);
+    const ys = s0.others.flatMap((r) => [r.minY, (r.minY + r.maxY) / 2, r.maxY]);
+    const sx =
+      anchor.includes('left') || anchor.includes('right') ? nearest(world.x, xs) : undefined;
+    const sy =
+      anchor.includes('top') || anchor.includes('bottom') ? nearest(world.y, ys) : undefined;
+    return {
+      x: sx === undefined ? next.x : sx * k + stage.x(),
+      y: sy === undefined ? next.y : sy * k + stage.y(),
+    };
+  };
+
   const onTransformEnd = () => {
+    snap.current = null;
     if (cropGesture.current?.kind === 'edges') {
       endCrop();
       return;
@@ -2707,10 +3280,17 @@ export function CanvasSurface({
           scaleX={stage.scaleX}
           scaleY={stage.scaleY}
           onPointerDown={onPointerDown}
-          // macOS makes Ctrl+click a right-click, and Ctrl+Alt is the crop
-          // modifier. A plain right-click keeps the browser's menu.
+          // A plain right-click opens Visarium's own menu for what is under the
+          // pointer (canvas/context-menu). macOS makes Ctrl+click a right-click,
+          // and Ctrl+Alt is the crop modifier, so Ctrl+click opens nothing.
           onContextMenu={(e) => {
-            if (e.evt.ctrlKey) e.evt.preventDefault();
+            e.evt.preventDefault();
+            if (e.evt.ctrlKey) return;
+            const stage = stageRef.current;
+            if (!stage) return;
+            stage.setPointersPositions(e.evt);
+            const at = stage.getRelativePointerPosition();
+            if (at) openMenuAt(at, { x: e.evt.clientX, y: e.evt.clientY });
           }}
         >
           <Layer listening={false}>
@@ -2882,6 +3462,7 @@ export function CanvasSurface({
                 rotateEnabled={!cropping}
                 keepRatio={!cropping}
                 boundBoxFunc={cropBoundBox}
+                anchorDragBoundFunc={snapAnchor}
                 ignoreStroke
                 borderStroke={theme.accent}
                 borderStrokeWidth={1}
@@ -2940,6 +3521,23 @@ export function CanvasSurface({
               />
             </Layer>
           )}
+          {/* Snap guides while a move holds an alignment (canvas/arrange). */}
+          <Layer listening={false}>
+            <KonvaLine
+              ref={guideX}
+              visible={false}
+              stroke={theme.accent}
+              strokeWidth={1 / camera.zoom}
+              perfectDrawEnabled={false}
+            />
+            <KonvaLine
+              ref={guideY}
+              visible={false}
+              stroke={theme.accent}
+              strokeWidth={1 / camera.zoom}
+              perfectDrawEnabled={false}
+            />
+          </Layer>
         </Stage>
 
         {/* In-place editors and the task hover, over the canvas while they last. */}
@@ -2947,11 +3545,15 @@ export function CanvasSurface({
 
         <RemoteCursors presence={presence} camera={camera} size={size} theme={theme} />
         <AgentFocusLabels marks={focusMarks} presence={presence} camera={camera} size={size} />
-        <PresenceRoster
-          presence={presence}
-          selfActorId={realtimeRef.current?.actorId}
-          theme={theme}
-        />
+        {/* One row, so neither covers the other. */}
+        <div className="absolute top-2 right-2 z-10 flex items-start gap-1">
+          <PresenceRoster
+            presence={presence}
+            selfActorId={realtimeRef.current?.actorId}
+            theme={theme}
+          />
+          {corner}
+        </div>
         {!readOnly && (
           <CanvasToolbar
             history={history}
@@ -2975,16 +3577,68 @@ export function CanvasSurface({
             size={size}
             selection={selection}
             commit={commit}
-            setSelection={setSelection}
             onOpacityPreview={setOpacityPreview}
             hidden={gesturing}
             labelSignal={labelSignal}
             collapsed={toolbarCollapsed}
             onToggleCollapsed={toggleToolbar}
-            cropping={cropSticky}
-            onToggleCrop={() => setCropItemId(cropSticky ? null : (cropTarget?.id ?? null))}
+            slots={toolbarSlots(host(), selection, {
+              cropping: cropSticky,
+              toggleCrop: () => setCropItemId(cropSticky ? null : (cropTarget?.id ?? null)),
+              arrange: (client) =>
+                setMenu({
+                  target: { kind: 'arrange' },
+                  client,
+                  world: { x: 0, y: 0 },
+                  selectionKey: keyOf(selection),
+                  camera,
+                }),
+            })}
           />
         )}
+        {menu && (
+          <>
+            {/*
+              The press that closes the menu is the menu's, not the board's: it
+              does not also select or start a marquee underneath.
+            */}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: a pointer-only click-away; the keyboard closes the menu with Esc or Tab */}
+            <div
+              data-testid="context-menu-backdrop"
+              className="fixed inset-0 z-40"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setMenu(null);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu(null);
+              }}
+            />
+            <ContextMenu
+              groups={menuGroups()}
+              at={menu.client}
+              onClose={() => {
+                setMenu(null);
+                containerRef.current?.focus();
+              }}
+            />
+          </>
+        )}
+        <input
+          ref={imagePicker}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          data-testid="add-images"
+          onChange={(e) => {
+            const files = [...(e.currentTarget.files ?? [])];
+            e.currentTarget.value = '';
+            if (files.length > 0) void capture(files, pickAt.current);
+          }}
+        />
 
         <div
           className="pointer-events-none absolute bottom-2 left-2 rounded bg-surface/90 px-2 py-1 text-[11px] text-ink-dim tabular-nums"
