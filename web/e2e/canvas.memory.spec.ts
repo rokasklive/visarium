@@ -40,6 +40,9 @@ async function libraryHasAssets(page: Page): Promise<number> {
 // M06: the application asks who you are before it renders anything, so every
 // spec that reaches a route has to answer that first.
 test.beforeEach(async ({ page }) => {
+  // These measure zooming with a mouse wheel, so the wheel zooms here; a plain
+  // scroll pans by default (canvas/camera-navigation).
+  await page.addInitScript(() => localStorage.setItem('visarium.wheelZooms', 'on'));
   await signedIn(page);
 });
 

@@ -14,6 +14,7 @@ import {
 import { useCollections, useSetMembership } from '~/api/collections';
 import { useSession } from '~/api/session';
 import { ConfirmButton } from '~/components/confirm-button';
+import { InlineName } from '~/components/inline-name';
 import { LibraryGrid } from '~/features/library/library-grid';
 
 /**
@@ -49,6 +50,7 @@ function Library() {
   const collections = useCollections();
   const setMembership = useSetMembership();
   const rename = useRenameAsset();
+  const [renamingImage, setRenamingImage] = useState(false);
   const remove = useDeleteAsset();
   const restore = useRestoreAsset();
   const purge = usePurgeAsset();
@@ -186,18 +188,19 @@ function Library() {
              * an asset has and the only thing search matches, so there is nothing
              * a bulk rename could mean that is not a numbering scheme.
              */}
-            {!deleted && onlySelected && (
-              <Quiet
-                onClick={() => {
-                  const next = globalThis.prompt('Rename image', onlySelected.filename)?.trim();
-                  if (next && next !== onlySelected.filename) {
-                    rename.mutate({ assetId: onlySelected.assetId, filename: next });
-                  }
-                }}
-              >
-                rename
-              </Quiet>
-            )}
+            {!deleted &&
+              onlySelected &&
+              (renamingImage ? (
+                <InlineName
+                  value={onlySelected.filename}
+                  label="Image name"
+                  className="w-56"
+                  onSave={(filename) => rename.mutate({ assetId: onlySelected.assetId, filename })}
+                  onDone={() => setRenamingImage(false)}
+                />
+              ) : (
+                <Quiet onClick={() => setRenamingImage(true)}>rename</Quiet>
+              ))}
 
             {/*
              * Deleting is one at a time for a reason the refusal makes obvious: it

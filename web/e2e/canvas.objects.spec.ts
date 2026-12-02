@@ -216,7 +216,12 @@ test('flip does nothing to a note on its own, and says why', async ({ page }) =>
     'Select an image to flip it',
   );
   await page.keyboard.press('Shift+H');
-  await page.getByRole('button', { name: 'Flip V' }).click();
+  // Announced as unavailable, and a press anyway changes nothing.
+  await expect(page.getByRole('button', { name: 'Flip V' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await page.getByRole('button', { name: 'Flip V' }).click({ force: true });
   // Give any batch a chance to go out before asserting that none did.
   await page.waitForTimeout(500);
   expect(
@@ -281,10 +286,13 @@ test('the right button only selects: it keeps a selection, picks an unselected i
   await expect(stats).toContainText('1 selected');
   await page.mouse.click(below.x, below.y, { button: 'right' });
   await expect(stats).toContainText('1 selected');
+  // Each right-click opens the board's menu; Esc closes it and changes nothing else.
+  await page.keyboard.press('Escape');
   await page.mouse.move(noteBox.x - 40, below.y);
   await page.mouse.down({ button: 'right' });
   await page.mouse.move(listBox.x + listBox.width + 40, noteBox.y - 40, { steps: 5 });
   await page.mouse.up({ button: 'right' });
+  await page.keyboard.press('Escape');
   await expect(stats).toContainText('1 selected');
 
   // Inside a selection it keeps all of it.
@@ -292,6 +300,7 @@ test('the right button only selects: it keeps a selection, picks an unselected i
   await expect(stats).toContainText('3 selected');
   await page.mouse.click(listAt.x, listAt.y, { button: 'right' });
   await expect(stats).toContainText('3 selected');
+  await page.keyboard.press('Escape');
 
   // On an unselected item it selects that item alone.
   await page.keyboard.press('Escape');
@@ -299,6 +308,7 @@ test('the right button only selects: it keeps a selection, picks an unselected i
   await expect(stats).toContainText('1 selected');
   await page.mouse.click(listAt.x, listAt.y, { button: 'right' });
   await expect(stats).toContainText('1 selected');
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Delete');
   await expect
     .poll(() => posted.filter((op) => op.type === 'item.delete').map((op) => op.itemId))
@@ -314,12 +324,14 @@ test('the right button only selects: it keeps a selection, picks an unselected i
     y: noteBox.y + (checkbox.rect.y + checkbox.rect.height / 2) * scale,
   };
   await page.mouse.click(tick.x, tick.y, { button: 'right' });
+  await page.keyboard.press('Escape');
   await page.keyboard.down('Alt');
   await page.mouse.move(noteAt.x, noteAt.y);
   await page.mouse.down({ button: 'right' });
   await page.mouse.move(middle(flowBox).x, middle(flowBox).y, { steps: 8 });
   await page.mouse.up({ button: 'right' });
   await page.keyboard.up('Alt');
+  await page.keyboard.press('Escape');
   await page.waitForTimeout(500);
   expect(posted.filter((op) => op.type !== 'item.delete').map((op) => op.type)).toEqual([]);
 

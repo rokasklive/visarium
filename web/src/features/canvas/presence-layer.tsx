@@ -291,7 +291,7 @@ export function PresenceRoster({
 
   return (
     <div
-      className="absolute top-2 right-2 flex items-center gap-1 rounded-sm border border-line-strong bg-surface/90 p-1"
+      className="flex items-center gap-1 rounded-sm border border-line-strong bg-surface/90 p-1"
       data-testid="presence-roster"
     >
       {others.map((actor) => (
