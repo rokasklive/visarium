@@ -64,4 +64,23 @@ describe('classifyText', () => {
       source: 'Hello *there*',
     });
   });
+
+  it('drops closing #s from a heading, and blank lines around a fenced diagram', () => {
+    const c = classifyText('## C# notes ##  \n- [ ] Tag  \n- [ ] Ship');
+    expect(c.kind === 'checklist' && [c.title, c.tasks[0]?.text]).toEqual(['C# notes', 'Tag']);
+    expect(classifyText('```mermaid  \n\nflowchart LR\n```')).toMatchObject({
+      source: 'flowchart LR',
+    });
+  });
+
+  it.each([
+    `\`\`\`puml\n${'\n '.repeat(50_000)}x`,
+    `* [ ] ${'  '.repeat(50_000)} `,
+    `* [ ] a${' '.repeat(100_000)}b`,
+    `# ${'  '.repeat(50_000)}a${'#'.repeat(50_000)}b\n- [ ] x`,
+  ])('classifies hostile input %# without backtracking', (text) => {
+    const start = performance.now();
+    classifyText(text);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
 });
