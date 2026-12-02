@@ -62,11 +62,10 @@ function BoardCanvas() {
           doc={doc}
           width={size.width}
           height={size.height}
-          {...(bench ? {} : { boardId })}
+          {...(bench ? {} : { boardId, corner: <ShareButton boardId={boardId} /> })}
           {...(budget && budget > 0 ? { bitmapBudgetBytes: budget * 1024 * 1024 } : {})}
         />
       )}
-      {!bench && <ShareButton boardId={boardId} />}
     </div>
   );
 }

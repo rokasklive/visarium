@@ -14,6 +14,7 @@ import {
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { type ActionHost, toolbarSlots } from './actions';
 import {
   centerpieceOf,
   collisionBodies,
@@ -380,16 +381,30 @@ function markup(kind: 'image' | 'placeholder', collapsed = false) {
       size: { width: 1200, height: 800 },
       selection,
       commit: () => {},
-      setSelection: () => {},
       onOpacityPreview: () => {},
       hidden: false,
       labelSignal: 0,
       collapsed,
       onToggleCollapsed: () => {},
-      cropping: false,
-      onToggleCrop: () => {},
+      slots: slotsFor(doc, selection),
     }),
   );
+}
+
+/** The bar's table-driven controls, from the real table with a do-nothing host. */
+function slotsFor(doc: CanvasDocument, selection: ReadonlySet<ItemId>) {
+  const host = {
+    doc,
+    readOnly: false,
+    commit: () => {},
+    setSelection: () => {},
+    duplicate: () => {},
+  } as unknown as ActionHost;
+  return toolbarSlots(host, selection, {
+    cropping: false,
+    toggleCrop: () => {},
+    arrange: () => {},
+  });
 }
 
 /** Every control's accessible name, in the order the bar renders them. */
@@ -414,6 +429,7 @@ describe('the order of the tools', () => {
       'Front',
       'Back',
       'Group',
+      'Arrange',
       'Duplicate',
       'Opacity',
       'Delete',
@@ -484,14 +500,12 @@ describe('the frame toggle', () => {
         size: { width: 1200, height: 800 },
         selection,
         commit: () => {},
-        setSelection: () => {},
         onOpacityPreview: () => {},
         hidden: false,
         labelSignal: 0,
         collapsed: false,
         onToggleCollapsed: () => {},
-        cropping: false,
-        onToggleCrop: () => {},
+        slots: slotsFor(doc, selection),
       }),
     );
   }
