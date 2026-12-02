@@ -892,7 +892,8 @@ async fn realtime_presence_previews_and_announced_ops() {
     );
     assert_eq!(
         op["operations"][0],
-        json!({ "type": "group.create", "groupId": group, "label": "x" })
+        json!({ "type": "group.create", "groupId": group, "label": "x", "ref": "g1" }),
+        "the group's ref travels with it (canvas/item-refs)"
     );
 
     // Attribution is the server's: a peer hears the stamped body, whatever the author claimed.
@@ -984,6 +985,38 @@ async fn notes_diagrams_checklists_and_links() {
     ]).await;
     assert_eq!(made.status, StatusCode::OK, "{}", made.json());
     let snap = c.get(&format!("/api/boards/{b}/snapshot")).await.json();
+    // Each creation comes back carrying the ref the board gave it, the same one
+    // the snapshot and the agents read (canvas/item-refs).
+    let applied = made.json();
+    for (i, op) in applied["operations"].as_array().unwrap().iter().enumerate() {
+        let item = &op["itemId"];
+        let in_snap = snap["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| &x["id"] == item)
+            .unwrap();
+        assert_eq!(op["ref"], in_snap["ref"], "op {i}");
+        assert!(op["ref"].as_str().unwrap().len() >= 2);
+    }
+    // A group is numbered the same way, whatever the client claimed.
+    let gid = id();
+    let grouped = post_ops(
+        &mut c,
+        &b,
+        vec![json!({ "type": "group.create", "groupId": gid, "memberIds": [note, flow], "ref": "g99" })],
+    )
+    .await
+    .json();
+    let with_group = c.get(&format!("/api/boards/{b}/snapshot")).await.json();
+    let in_snap = with_group["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == gid.as_str())
+        .unwrap();
+    assert_eq!(grouped["operations"][0]["ref"], in_snap["ref"]);
+    assert_ne!(grouped["operations"][0]["ref"], "g99");
     let by_id = |snap: &Value, i: &str| {
         snap["items"]
             .as_array()

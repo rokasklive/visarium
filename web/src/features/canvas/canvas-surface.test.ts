@@ -345,7 +345,8 @@ describe('an act on a selection is reachable from one place', () => {
       .replace(/\/\/.*$/gm, '');
 
   const canvasToolbar = code('canvas-toolbar.tsx');
-  const selectionToolbar = code('selection-toolbar.tsx');
+  // The bar's controls are named in the actions table it renders from.
+  const selectionToolbar = code('selection-toolbar.tsx') + code('actions.ts');
 
   const SELECTION_ACTS = [
     'Front',

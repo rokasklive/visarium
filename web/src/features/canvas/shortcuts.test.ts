@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ACTION_KEYS } from './action-keys';
 import { keyLabel, SHORTCUTS, SPACE_TAP_MS, SpaceTap } from './shortcuts';
 
 describe('the shortcut table', () => {
@@ -11,6 +12,15 @@ describe('the shortcut table', () => {
   it.each(SHORTCUTS.map((s) => [s.keys.join('+'), s.handles]))(
     '%s is handled by the canvas',
     (_keys, handles) => {
+      expect(handler).toContain(handles);
+    },
+  );
+
+  // The menu shows keys the legend leaves out (⇧] and the rest); each must be
+  // handled too, or the menu would teach a key that does nothing.
+  it.each(Object.entries(ACTION_KEYS).map(([id, a]) => [id, a.handles]))(
+    'the %s key shown in the menu is handled by the canvas',
+    (_id, handles) => {
       expect(handler).toContain(handles);
     },
   );
