@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.0
+
+- A plain scroll now moves around the board and a pinch zooms. To make the scroll wheel zoom again, turn on Scroll wheel zooms under Settings → Canvas.
+- Right-click the board, an item, a link or a checklist task for a menu of what you can do there. Shift+F10 and the menu key open it too.
+- Line things up: align and distribute a selection, and snap to guides while moving or resizing. Hold Command or Ctrl to turn snapping off.
+- New shortcuts for grouping, stacking order, cut, zoom and the shortcut list. Link two items from the menu, reverse a link or choose its type, and copy the reference of any item or group to give to an agent.
+- Renaming a board, collection or image now happens in place, so it also works in the desktop app.
+- Duplicate now copies notes, diagrams and checklists as well as images, and copying them gives you their text. Deleting from the toolbar and then undoing brings links back too.
+- Flip no longer mirrors text, right-click only selects, and several images dropped or pasted at once are laid out in a grid.
+- Pasting very long runs of spaces or blank lines can no longer freeze the board.
+- Updates a signing library for a security advisory about its AVX-512 code (RUSTSEC-2026-0620).
+
 ## v0.2.1
 
 - The desktop app now tells you when an update is out. A window shows what changed in every version since yours and lets you choose: Restart Now, Update on Quit, Remind Me Later (it asks again the next day), or Skip This Version (it asks again only when a newer one comes out). You no longer have to reopen Visarium to install, because your edits are saved before it restarts. Check for Updates is in the app menu as well as in Settings → About, where you can also turn automatic checks off. This release still installs the old way, from Settings → About.
