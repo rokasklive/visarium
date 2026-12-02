@@ -1,7 +1,7 @@
 {
   "droppedFiles": 8,
   "machine": {
-    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.6 Safari/537.36",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.7922.34 Safari/537.36",
     "devicePixelRatio": 1,
     "hardwareConcurrency": 12,
     "viewport": {
@@ -15,42 +15,42 @@
   },
   "frameMsByPhase": {
     "drop-and-pan": {
-      "count": 277,
+      "count": 239,
       "p50": 16.7,
       "p95": 16.8,
-      "max": 33.3
+      "max": 16.8
     }
   },
   "activeSetMs": {
-    "count": 178,
+    "count": 176,
     "p50": 0,
     "p95": 0.1,
     "max": 0.1
   },
   "nodes": {
-    "count": 178,
-    "p50": 49,
-    "p95": 51,
-    "max": 52
+    "count": 176,
+    "p50": 45,
+    "p95": 47,
+    "max": 48
   },
   "aggregated": {
-    "count": 178,
+    "count": 176,
     "p50": 0,
     "p95": 0,
     "max": 0
   },
   "decodedMb": {
-    "count": 178,
-    "p50": 7.29,
-    "p95": 7.29,
-    "max": 7.29
+    "count": 176,
+    "p50": 16.57,
+    "p95": 16.57,
+    "max": 16.57
   },
   "bitmaps": {
-    "count": 178,
-    "p50": 8,
-    "p95": 8,
-    "max": 8
+    "count": 176,
+    "p50": 16,
+    "p95": 17,
+    "max": 18
   },
   "bitmapFailures": 0,
-  "loadMs": 230.8
+  "loadMs": 178.7
 }
