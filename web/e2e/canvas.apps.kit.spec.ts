@@ -1,5 +1,6 @@
 import { expect, type Page, test } from '@playwright/test';
 import { call, fixture, idsOf, newBoard, SERVER, showBoard, xsrf } from './apps-server';
+import { canvasApps } from './session';
 
 /**
  * The kit for visual apps (canvas/apps, openspec canvas-apps-live group 8),
@@ -55,7 +56,7 @@ test('a chart and a rack plan run live, as cards and in the background, in the b
 }, info) => {
   test.setTimeout(150_000);
   const request = page.request;
-  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page);
   await page.goto(SERVER);
   const board = await newBoard(page, 'Kit');
   const b = { board };

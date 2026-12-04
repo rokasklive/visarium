@@ -9,6 +9,7 @@ import {
   showBoard,
   xsrf,
 } from './apps-server';
+import { canvasApps } from './session';
 
 /**
  * Stale apps run in the background (canvas/apps, openspec canvas-apps-live
@@ -45,7 +46,7 @@ async function zoomOut(page: Page) {
 test('an app nobody shows runs hidden in a client that has the board open', async ({ page }) => {
   test.setTimeout(120_000);
   const request = page.request;
-  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page);
   await page.goto(SERVER);
   const board = await newBoard(page, 'Background');
   const b = { board };
@@ -104,7 +105,7 @@ test('an app nobody shows runs hidden in a client that has the board open', asyn
 test('a hidden run that never finishes ends in an error that says so', async ({ page }) => {
   test.setTimeout(120_000);
   const request = page.request;
-  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page);
   await page.goto(SERVER);
   const board = await newBoard(page, 'Never');
   const b = { board };

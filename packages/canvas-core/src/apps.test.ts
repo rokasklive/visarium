@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appStates } from './apps';
+import { appStates, isLang, requiredInputs } from './apps';
 import { CanvasDocument } from './document';
 import { asCanvasId, asItemId, asLinkId } from './ids';
 import type { CanvasItem, CanvasItemContent } from './model';
@@ -80,6 +80,39 @@ describe('app states (kept equal to server/src/apps.rs)', () => {
     );
     expect(s.get(A1)).toEqual({ state: 'fresh' });
     expect(s.get(A2)).toEqual({ state: 'never run' });
+  });
+
+  it('a program that never ran waits for what it needs', () => {
+    const html = 'openui 1\n$x = null\n$y = null # why\n$z = 1\nroot = App([], {})';
+    const of = (literals: Record<string, unknown>, ...names: string[]) => {
+      const d = new CanvasDocument(asCanvasId('b'));
+      d.loadSnapshot(
+        [
+          item(N3, { kind: 'note', source: 'x' }, 1),
+          item(A1, { kind: 'app', title: 'A1', html, literals }, 1),
+        ],
+        [],
+        1,
+        names.map((name, i) => ({
+          id: asLinkId(`l${i}`),
+          from: { itemId: N3 },
+          to: { itemId: A1 },
+          linkType: 'feeds' as const,
+          view: 'text',
+          name,
+        })),
+      );
+      return appStates(d).get(A1);
+    };
+    expect(of({})).toEqual({ state: 'waiting for inputs', names: ['x', 'y'] });
+    expect(of({ x: 1 }, 'z')).toEqual({ state: 'waiting for inputs', names: ['y'] });
+    expect(of({ x: 1 }, 'y')).toEqual({ state: 'never run' });
+    expect(isLang('openui 10\n')).toBe(false);
+    expect(
+      requiredInputs(
+        'openui 1\n$a = null\n  $b=null # why\n$c = null // so\r\n$d = 1\n$e = nullx\nf = null\n# $g = null\nt = "$h = null"\n$i = "null"',
+      ),
+    ).toEqual(['a', 'b', 'c']);
   });
 
   it('errors show on the app and downstream', () => {

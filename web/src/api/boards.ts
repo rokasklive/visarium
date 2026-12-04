@@ -207,6 +207,8 @@ function toLink(link: components['schemas']['Link']): Link[] {
       to: { itemId: asItemId(link.to.itemId), element: link.to.element ?? null },
       linkType: link.linkType,
       ...(link.view ? { view: link.view } : {}),
+      ...(link.path ? { path: link.path } : {}),
+      ...(link.name ? { name: link.name } : {}),
       by: link.by ?? null,
       ...(link.byAgent ? { byAgent: link.byAgent } : {}),
       ...(link.at ? { at: link.at } : {}),

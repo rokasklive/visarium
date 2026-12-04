@@ -9,6 +9,7 @@ import {
   showBoard,
   xsrf,
 } from './apps-server';
+import { canvasApps } from './session';
 
 /**
  * An app under the hood (canvas/app-inspector, openspec canvas-apps-live
@@ -52,7 +53,7 @@ test('double-click shows an app under the hood, and every change there is a boar
 }) => {
   test.setTimeout(120_000);
   const request = page.request;
-  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page);
   await page.goto(SERVER);
   const board = await newBoard(page, 'Inspector');
   const b = { board };

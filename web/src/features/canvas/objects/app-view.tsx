@@ -8,7 +8,8 @@
  * bridge, JSON-RPC over `postMessage`. Zooming out, scrolling it away, turning
  * it or losing its place unmounts it after the teardown handshake. A live view
  * takes no pointer until its app is selected, so the board still pans and
- * zooms over it.
+ * zooms over it. A program (canvas/app-language) needs none of that: the board
+ * draws it itself ({@link LangBody}) and runs it in a worker, with no sandbox.
  *
  * ponytail: a hand-written host for the stable message subset apps use, not
  * `@modelcontextprotocol/ext-apps`' AppBridge, which brings the MCP client,
@@ -19,12 +20,14 @@
 
 import { fetchServerInfo } from '@visarium/api-client';
 import {
+  type AppState,
   appStates,
   type Camera,
   type CanvasDocument,
   type CanvasItem,
   type CanvasOperationBody,
   type ItemId,
+  isLang,
   type OperationOrigin,
   rectsIntersect,
   transformBounds,
@@ -33,8 +36,10 @@ import {
 } from '@visarium/canvas-core';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { appInputs, appMcp, mountApp } from '~/api/boards';
-import { canvasAppsOn } from '~/app/labs';
+import { useCanvasApps } from '~/app/labs';
 import { resolvedTheme } from '~/app/theme';
+import { LangBody } from '../openui/lang-body';
+import { runProgram, warm } from '../openui/run';
 import type { BoardRealtime, RunEvent } from '../realtime';
 import { cleanCard, kitLook, MAX_CARD, sizedCard } from './app-card';
 import { localToWorld } from './interact';
@@ -70,6 +75,7 @@ export interface AppViewDeps {
 
 interface Open {
   readonly itemId: ItemId;
+  /** Empty for a program, which has no page of its own. */
   readonly url: string;
   readonly origin: string;
   /** Leaving: the teardown handshake is under way. */
@@ -95,9 +101,17 @@ function sandboxOrigin(): Promise<boolean> {
   return serverInfo.then((i) => !!i.appsOrigin);
 }
 
-/** How many app views one client runs at once. */
+/** The app, when the board draws it itself: a program, not a page. */
+function langOf(doc: CanvasDocument, id: ItemId) {
+  const c = doc.item(id)?.content;
+  return c?.kind === 'app' && !c.mcp && isLang(c.html) ? c : undefined;
+}
+
+/** How many sandboxed app views one client runs at once; programs have no such cap. */
 // ponytail: one constant; raise it once a board of chart apps is profiled (task 11.3).
 export const LIVE_MAX = 4;
+/** The tallest a card grows to fit its app, in px; past it the view scrolls. */
+const FIT_MAX = 1200;
 /** Narrower than this on screen, in px, an app shows its card. */
 export const LIVE_MIN_WIDTH = 200;
 
@@ -105,7 +119,7 @@ export const LIVE_MIN_WIDTH = 200;
  * The apps whose views should be live now: on screen, at least
  * {@link LIVE_MIN_WIDTH} px wide, straight, and with nothing drawn over them
  * (a view is a DOM layer above the whole canvas). The largest on screen first,
- * at most `max`.
+ * at most `max` of them that are not programs.
  */
 export function liveApps(
   doc: CanvasDocument,
@@ -128,10 +142,11 @@ export function liveApps(
     );
     if (!covered) found.push({ id: i.id, area: (b.x - a.x) * (b.y - a.y) });
   }
+  let framed = 0;
   return found
     .sort((x, y) => y.area - x.area)
-    .slice(0, max)
-    .map((f) => f.id);
+    .map((f) => f.id)
+    .filter((id) => langOf(doc, id) || framed++ < max);
 }
 
 /** Whether an operation changes what an app reads. */
@@ -161,6 +176,7 @@ const bump = (m: ReadonlyMap<ItemId, number>, id: ItemId) =>
   new Map(m).set(id, (m.get(id) ?? 0) + 1);
 
 export function useAppViews(d: AppViewDeps) {
+  const [appsOn] = useCanvasApps();
   const [views, setViews] = useState<ReadonlyMap<ItemId, Open>>(new Map());
   /** Per app: bumped when what it reads may have changed. */
   const [inputsTicks, setInputsTicks] = useState<ReadonlyMap<ItemId, number>>(new Map());
@@ -188,14 +204,34 @@ export function useAppViews(d: AppViewDeps) {
       })
       .catch(() => {});
   }, [d.boardId]);
-  const ready = !!d.boardId && canvasAppsOn() && sandbox === true && !noSandbox;
+  const ready = !!d.boardId && appsOn && sandbox === true && !noSandbox;
   const rt = d.realtime();
   useEffect(() => {
     rt?.ready(ready);
   }, [rt, ready]);
+  // With no sandbox it can still run programs, on screen or not: it says so of
+  // each, as a client does of a view it shows.
+  const programs =
+    d.boardId && appsOn
+      ? [...d.doc.items()].filter((i) => langOf(d.doc, i.id)).map((i) => i.id)
+      : [];
+  const runsPrograms = sandbox === false || noSandbox ? programs.join(',') : '';
+  useEffect(() => {
+    if (!rt || !runsPrograms) return;
+    const ids = runsPrograms.split(',') as ItemId[];
+    rt.mounted(ids, true);
+    return () => rt.mounted(ids, false);
+  }, [rt, runsPrograms]);
+  const hasPrograms = programs.length > 0;
+  useEffect(() => {
+    if (hasPrograms) warm();
+  }, [hasPrograms]);
 
-  const want = d.boardId && canvasAppsOn() && !noSandbox ? liveApps(d.doc, d.camera, d.size) : [];
-  const wantKey = want.join(',');
+  const want =
+    d.boardId && appsOn
+      ? liveApps(d.doc, d.camera, d.size).filter((id) => !noSandbox || langOf(d.doc, id))
+      : [];
+  const wantKey = want.map((id) => (langOf(d.doc, id) ? `${id}*` : id)).join(',');
 
   // Mount what came into the pool; tear down what left it. A view that left
   // finishes its teardown, and comes back fresh if it is wanted again.
@@ -213,8 +249,31 @@ export function useAppViews(d: AppViewDeps) {
         }
         return next;
       });
+    // A source that became the other kind: its view goes, and comes back as that.
+    const changed = want.filter((id) => {
+      const o = views.get(id);
+      return o && (o.url === '') !== !!langOf(deps.current.doc, id);
+    });
+    if (changed.length) {
+      setViews((v) => new Map([...v].filter(([id]) => !changed.includes(id))));
+      return;
+    }
     for (const id of want) {
       if (views.has(id) || mounting.current.has(id)) continue;
+      if (langOf(deps.current.doc, id)) {
+        setViews((v) =>
+          v.has(id)
+            ? v
+            : new Map(v).set(id, {
+                itemId: id,
+                url: '',
+                origin: '',
+                closing: false,
+                hidden: false,
+              }),
+        );
+        continue;
+      }
       mounting.current.add(id);
       mountApp(boardId, id, kitLook())
         .then((m) => {
@@ -262,11 +321,71 @@ export function useAppViews(d: AppViewDeps) {
       .catch(() => mounting.current.delete(id));
   };
 
+  /** A program's run: evaluated in a worker, seen or not, with no view. */
+  const runLang = async (id: ItemId) => {
+    const { boardId, doc } = deps.current;
+    const source = langOf(doc, id)?.html;
+    if (!boardId || source === undefined) return;
+    const r = await appInputs(boardId, id)
+      .then((inputs) => runProgram(source, inputs))
+      .catch((e: Error) => ({
+        html: '',
+        outputs: {},
+        tasks: [],
+        errors: [e.message],
+        summary: undefined,
+      }));
+    const { realtime, commit, settled } = deps.current;
+    if (!realtime()?.runsHere(id) || langOf(doc, id)?.html !== source) return;
+    const lists = [...doc.links()].filter((l) => l.linkType === 'updates' && l.from.itemId === id);
+    const list = lists.length === 1 ? lists[0]?.to.itemId : undefined;
+    const bodies: CanvasOperationBody[] = [];
+    if (!r.errors.length && r.tasks.length > MAX_PROPOSALS)
+      r.errors.push(`a run may change at most ${MAX_PROPOSALS} tasks`);
+    if (!r.errors.length && r.tasks.length && !list)
+      r.errors.push('it sets tasks, so link it to one checklist with updates');
+    const ok = r.errors.length === 0;
+    bodies.push({
+      type: 'app.output',
+      itemId: id,
+      outputs: ok ? r.outputs : {},
+      status: ok ? 'ok' : 'error',
+      ...(r.summary ? { text: r.summary } : {}),
+      ...(ok ? {} : { error: r.errors.join('; ').slice(0, 900) }),
+    });
+    if (ok && list)
+      for (const t of r.tasks)
+        bodies.push({
+          type: 'task.set',
+          itemId: list,
+          taskId: t.id,
+          byApp: id,
+          state: t.done ? 'done' : 'blocked',
+        });
+    commit(...bodies);
+    await settled();
+    const item = deps.current.doc.item(id);
+    const out = item?.content.kind === 'app' ? item.content.output : undefined;
+    if (!ok || !item || !out || out.card) return;
+    const card = sizedCard(
+      await cleanCard(r.html),
+      item.transform.width - 2,
+      item.transform.height - 2 - APP_BAND,
+    );
+    const now = deps.current.doc.item(id)?.content;
+    if (card.length <= MAX_CARD && now?.kind === 'app' && now.output?.version === out.version)
+      deps.current.commit({ type: 'app.card', itemId: id, version: out.version, html: card });
+  };
+
   /** What became of a run: granted here, ended, or answered. */
   const onRun = (e: RunEvent) => {
     const { realtime, notify, nameOf } = deps.current;
     if (e.kind === 'lease') {
       if (!realtime()?.runsHere(e.itemId)) return;
+      if (langOf(deps.current.doc, e.itemId)) {
+        void runLang(e.itemId);
+        return;
+      }
       const v = views.get(e.itemId);
       if (v && !v.closing) setRunTicks((m) => bump(m, e.itemId));
       else runHidden(e.itemId);
@@ -308,6 +427,10 @@ export function useAppViews(d: AppViewDeps) {
     else go();
   };
 
+  // Every app's state walks the board: once per applied operation, not per
+  // camera frame or per view.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: applied is the trigger
+  const states = useMemo(() => appStates(d.doc), [d.doc, applied, views]);
   const selectedOnly = d.selection.size === 1 ? [...d.selection][0] : undefined;
   const overlay = d.boardId
     ? [...views.values()].map((open) => {
@@ -325,7 +448,7 @@ export function useAppViews(d: AppViewDeps) {
             size={d.size}
             selected={selectedOnly === open.itemId && !open.hidden}
             inputsTick={inputsTicks.get(open.itemId) ?? 0}
-            applied={applied}
+            state={states.get(open.itemId)}
             runTick={runTicks.get(open.itemId) ?? 0}
             runner={d.runs.get(open.itemId)}
             me={d.realtime()?.actorId}
@@ -333,6 +456,15 @@ export function useAppViews(d: AppViewDeps) {
             realtime={d.realtime}
             commit={d.commit}
             onRun={() => requestRun(open.itemId)}
+            onLiteral={(name, value) => {
+              const c = langOf(deps.current.doc, open.itemId);
+              if (c)
+                deps.current.edit({
+                  type: 'app.set',
+                  itemId: open.itemId,
+                  literals: { ...c.literals, [name]: value },
+                });
+            }}
             onMode={(run) => deps.current.edit({ type: 'app.set', itemId: open.itemId, run })}
             onClosed={() => {
               setViews((v) => {
@@ -382,7 +514,7 @@ function AppFrame({
   camera,
   size,
   inputsTick,
-  applied,
+  state: appState,
   runTick,
   runner,
   me,
@@ -391,6 +523,7 @@ function AppFrame({
   commit,
   onRun,
   onMode,
+  onLiteral,
   selected,
   onClosed,
 }: {
@@ -403,7 +536,7 @@ function AppFrame({
   /** Its app alone is selected: the view takes the pointer, the band its controls. */
   selected: boolean;
   inputsTick: number;
-  applied: number;
+  state: AppState | undefined;
   runTick: number;
   runner: string | undefined;
   me: string | undefined;
@@ -412,6 +545,7 @@ function AppFrame({
   commit: (...bodies: CanvasOperationBody[]) => void;
   onRun: () => void;
   onMode: (run: 'auto' | 'manual') => void;
+  onLiteral: (name: string, value: number) => void;
   onClosed: () => void;
 }) {
   const closing = open.closing;
@@ -439,6 +573,17 @@ function AppFrame({
   } | null>(null);
   const latest = useRef({ item, doc, realtime, commit, runner, boardId });
   latest.current = { item, doc, realtime, commit, runner, boardId };
+  /** The view needs `height` px: its card grows to fit, never shrinks (canvas/apps). */
+  const fit = (height: unknown) => {
+    const { item: now, commit: put } = latest.current;
+    if (open.hidden || typeof height !== 'number' || !Number.isFinite(height)) return;
+    // ponytail: grow-only, so a person's smaller card grows back to its content; a "fixed" flag if that bites.
+    const want = Math.min(FIT_MAX, Math.ceil(height) + APP_BAND + 2);
+    if (want <= now.transform.height + 1) return;
+    put({ type: 'item.transform', itemId: now.id, transform: { ...now.transform, height: want } });
+  };
+  const fitRef = useRef(fit);
+  fitRef.current = fit;
   /** The view's last picture, kept until it can become a card. */
   const snapshot = useRef<Snapshot | null>(null);
   /** A run granted before the view was ready for it: sent once it is. */
@@ -480,11 +625,13 @@ function AppFrame({
     if (runner === undefined) takeCard();
   }, [runner, version]);
 
-  // The room knows who has which app open: only they can run it.
+  // The room knows who has which app open: only they can run it. (A program
+  // needs no view to run: see useAppViews.)
   // biome-ignore lint/correctness/useExhaustiveDependencies: once per view
   useEffect(() => {
-    realtime()?.mounted(item.id, true);
-    return () => realtime()?.mounted(item.id, false);
+    if (open.url === '') return;
+    realtime()?.mounted([item.id], true);
+    return () => realtime()?.mounted([item.id], false);
   }, [item.id]);
   /** Task changes proposed during the current run. */
   const proposed = useRef(0);
@@ -672,6 +819,8 @@ function AppFrame({
           takeCardRef.current();
           return;
         case 'ui/notifications/size-changed':
+          fitRef.current((m.params as { height?: unknown } | undefined)?.height);
+          return;
         case 'notifications/message':
           // The box is the app's frame; a log line is the app's own business.
           return;
@@ -786,10 +935,7 @@ function AppFrame({
   const at = worldToScreen(camera, size, localToWorld(item.transform, { x: 0, y: 0 }));
   const title = item.content.kind === 'app' ? item.content.title : 'App';
   // The band is the card's own (layout.ts appBandHtml), now with the run in it.
-  // Every app's state walks the board: once per applied operation, not per camera frame.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: applied is the trigger
-  const states = useMemo(() => appStates(doc), [doc, applied]);
-  const state = appStateLabel(states.get(item.id));
+  const state = appStateLabel(appState);
   const running = runner !== undefined;
   const word = !running ? state.text : runner === me ? 'running' : `running for ${nameOf(runner)}`;
   const lamp = running
@@ -884,14 +1030,27 @@ function AppFrame({
           </>
         ) : null}
       </div>
-      <iframe
-        ref={frame}
-        title={title || 'App'}
-        src={open.url}
-        sandbox="allow-scripts allow-same-origin"
-        referrerPolicy="no-referrer"
-        className={`block min-h-0 w-full flex-1 border-0 bg-surface ${active ? 'pointer-events-auto' : ''}`}
-      />
+      {open.url === '' ? (
+        <LangBody
+          item={item}
+          boardId={boardId}
+          doc={doc}
+          inputsTick={inputsTick}
+          waiting={appState?.state === 'waiting for inputs'}
+          active={active}
+          onLiteral={onLiteral}
+          onHeight={(h) => fitRef.current(h)}
+        />
+      ) : (
+        <iframe
+          ref={frame}
+          title={title || 'App'}
+          src={open.url}
+          sandbox="allow-scripts allow-same-origin"
+          referrerPolicy="no-referrer"
+          className={`block min-h-0 w-full flex-1 border-0 bg-surface ${active ? 'pointer-events-auto' : ''}`}
+        />
+      )}
     </div>
   );
 }

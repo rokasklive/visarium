@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { call, fixture, SERVER, xsrf } from './apps-server';
+import { canvasApps } from './session';
 
 /**
  * The reduced insurance scenario (openspec canvas-apps-poc 7.2, agents/apps),
@@ -19,7 +20,7 @@ test('an agent sees apps go stale after a person edits their input, and repairs 
 }) => {
   test.setTimeout(120_000);
   const request = page.request;
-  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page);
   await page.goto(SERVER);
 
   const made = await request.post(`${SERVER}/api/boards`, {

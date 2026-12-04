@@ -98,7 +98,7 @@ import { assetsById } from '~/api/assets';
 import { loadSnapshotInto, reportElements } from '~/api/boards';
 import { type SessionState, sessionKey } from '~/api/session';
 import { loadSharedSnapshotInto } from '~/api/sharing';
-import { canvasAppsOn } from '~/app/labs';
+import { useCanvasApps } from '~/app/labs';
 import { useTheme } from '~/app/theme';
 import { useUiStore } from '~/app/ui-store';
 import { DEVTOOLS, INSPECTOR_WIDTH } from '~/devtools';
@@ -324,6 +324,7 @@ export function CanvasSurface({
   readOnly?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [appsOn] = useCanvasApps();
   /** Dev builds: the inspector beside the board, which gives up its width. */
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const width = inspectorOpen ? Math.max(0, fullWidth - INSPECTOR_WIDTH) : fullWidth;
@@ -3077,7 +3078,7 @@ export function CanvasSurface({
                 screenToWorld(camera, size, { x: size.width / 2, y: size.height / 3 }),
               )
             }
-            onMcpApp={boardId && canvasAppsOn() ? () => setAddingMcp(true) : undefined}
+            onMcpApp={boardId && appsOn ? () => setAddingMcp(true) : undefined}
           />
         )}
         {addingMcp && boardId ? (

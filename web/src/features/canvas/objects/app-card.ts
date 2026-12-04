@@ -43,6 +43,12 @@ function purify(): Promise<Purify> {
   return purifier;
 }
 
+/** Attributes that never hold a URL. */
+const CARD_ATTRS =
+  'x y x1 x2 y1 y2 cx cy r rx ry d points width height viewBox viewbox transform opacity fill-opacity stroke-width stroke-dasharray text-anchor type min max step aria-label role'.split(
+    ' ',
+  );
+
 /** A snapshot, cleaned: what may be stored and drawn. */
 export async function cleanCard(html: string): Promise<string> {
   const p = await purify();
@@ -53,6 +59,9 @@ export async function cleanCard(html: string): Promise<string> {
     ADD_TAGS: ['style'],
     FORBID_TAGS: ['foreignObject', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'form'],
     ALLOWED_URI_REGEXP: /^data:image\//i,
+    // That pattern is tried on every attribute not listed as holding no URL:
+    // without these a chart loses its geometry and an input its type.
+    ADD_URI_SAFE_ATTR: CARD_ATTRS,
     // A snapshot starts with its <style>, which a fragment would otherwise drop.
     FORCE_BODY: true,
   });
@@ -64,33 +73,41 @@ export function sizedCard(html: string, width: number, height: number): string {
 }
 
 /** Page-level selectors, pointed at the wrappers a card is drawn in. */
-function scoped(css: string): string {
+export function scoped(css: string): string {
   return css
     .replace(/:root\b/g, '.vk-html')
     .replace(/(^|[\s,{}>+~(])html(?=[\s,{.:#[>+~)])/g, '$1.vk-html')
     .replace(/(^|[\s,{}>+~(])body(?=[\s,{.:#[>+~)])/g, '$1.vk-body');
 }
 
+/** The kit's colours (`--vk-*`), by the board's (`--color-*`). */
+const KIT_TOKENS: Record<string, string> = {
+  surface: 'surface',
+  raised: 'surface-raised',
+  sunken: 'surface-sunken',
+  line: 'line',
+  'line-strong': 'line-strong',
+  ink: 'ink',
+  'ink-dim': 'ink-dim',
+  'ink-disabled': 'ink-disabled',
+  accent: 'accent',
+  'accent-wash': 'accent-wash',
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`series-${n}`, `series-${n}`])),
+};
+
+/** The kit's colours as the board's own, for a page part of it: they follow its theme. */
+export const kitVars = (): string =>
+  Object.entries(KIT_TOKENS)
+    .map(([n, t]) => `--vk-${n}:var(--color-${t});`)
+    .join('');
+
 /** The board's look, as this person has it, for the kit an app is dressed in. */
 export function kitLook(): { theme: 'light' | 'dark'; tokens: Record<string, string> } {
   const style = getComputedStyle(document.documentElement);
   const token = (name: string) => style.getPropertyValue(`--color-${name}`).trim();
-  const names: Record<string, string> = {
-    surface: 'surface',
-    raised: 'surface-raised',
-    sunken: 'surface-sunken',
-    line: 'line',
-    'line-strong': 'line-strong',
-    ink: 'ink',
-    'ink-dim': 'ink-dim',
-    'ink-disabled': 'ink-disabled',
-    accent: 'accent',
-    'accent-wash': 'accent-wash',
-    ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`series-${n}`, `series-${n}`])),
-  };
   return {
     theme: resolvedTheme(),
-    tokens: Object.fromEntries(Object.entries(names).map(([k, t]) => [k, token(t)])),
+    tokens: Object.fromEntries(Object.entries(KIT_TOKENS).map(([k, t]) => [k, token(t)])),
   };
 }
 

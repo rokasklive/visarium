@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { expect, type Page, test } from '@playwright/test';
 import { newBoard, rectOf, SERVER, showBoard, xsrf } from './apps-server';
+import { canvasApps } from './session';
 
 /**
  * Three official MCP Apps examples (modelcontextprotocol/ext-apps 2.0.4) on a
@@ -40,7 +41,7 @@ test.afterAll(() => {
 
 /** A board with one tool-backed app per example, side by side; their ids. */
 async function examples(page: Page): Promise<{ board: string; ids: Record<string, string> }> {
-  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page);
   await page.goto(SERVER);
   const board = await newBoard(page, 'ext-apps');
   const headers = await xsrf(page);

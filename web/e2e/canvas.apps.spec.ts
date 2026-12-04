@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from '@playwright/test';
-import { canvasBox, signedIn } from './session';
+import { canvasApps, canvasBox, signedIn } from './session';
 
 /**
  * Canvas apps (canvas/apps, canvas/links): a card at rest; double-click mounts
@@ -169,7 +169,7 @@ async function stubBoard(
 }
 
 async function open(page: Page, labs = true) {
-  if (labs) await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page, labs);
   await page.goto(`/boards/${BOARD}`);
   await expect(page.getByTestId('canvas-stats')).toBeVisible();
   const box = await canvasBox(page);
@@ -333,6 +333,64 @@ test("an app's card is a cleaned snapshot of its view, drawn as an image that re
     )
     .toContain('#c00');
   expect(outside).toEqual([]);
+});
+
+test('a card keeps its drawing and form values through the sanitizer, and nothing that acts', async ({
+  page,
+}) => {
+  await stubBoard(page);
+  await open(page);
+  const clean = await page.evaluate(async (html) => {
+    const path = '/src/features/canvas/objects/app-card.ts';
+    const { cleanCard } = (await import(path)) as { cleanCard(h: string): Promise<string> };
+    return cleanCard(html);
+  }, '<svg viewBox="0 0 9 9" role="img" aria-label="Sales of North"><rect x="1" y="2" width="3" height="4" class="mark series-1" onclick="steal()"/><line x1="1" y1="2" x2="3" y2="4"/><polyline points="0,0 1,1"/><image href="https://x.example/a.png"/><text text-anchor="end">a</text></svg><input type="range" min="0" max="1" step="0.1" value="0.4" data-set="reserve" aria-label="Reserve" onchange="steal()"><a href="javascript:steal()">x</a>');
+  for (const kept of [
+    'viewBox="0 0 9 9"',
+    'aria-label="Sales of North"',
+    'x="1" y="2" width="3" height="4"',
+    'x1="1"',
+    'points="0,0 1,1"',
+    'text-anchor="end"',
+    'type="range"',
+    'min="0"',
+    'step="0.1"',
+    'value="0.4"',
+    'data-set="reserve"',
+    'aria-label="Reserve"',
+  ])
+    expect(clean).toContain(kept);
+  for (const gone of ['onclick', 'onchange', 'steal', 'x.example'])
+    expect(clean).not.toContain(gone);
+});
+
+test('on a board shared read-only, a program is its card: nothing to set', async ({ page }) => {
+  await canvasApps(page);
+  await page.route('**/api/shared/session', (route) =>
+    route.fulfill({ json: { member: false, boardId: BOARD, title: 'Apps', sharedBy: 'Ada' } }),
+  );
+  const html = 'openui 1\n$r = 0.2\nroot = App([Slider("R", $r, 0, 1, 0.1)], {r: $r})';
+  await page.route('**/api/shared/board', (route) =>
+    route.fulfill({
+      json: {
+        revision: 1,
+        groups: [],
+        links: [],
+        items: [at(APP, 0, 0, 300, 200, { kind: 'app', title: 'Reserve', html })],
+        id: BOARD,
+        title: 'Apps',
+        sharedBy: 'Ada',
+        expiresAt: null,
+      },
+    }),
+  );
+  await page.goto('/s#share-token');
+  await expect.poll(() => rectOf(page, APP).catch(() => null)).not.toBeNull();
+  const c = await centreOf(page, APP);
+  await page.mouse.click(c.x, c.y);
+  await expect(page.locator('input[type=range]')).toHaveCount(0);
+  await page.mouse.dblclick(c.x, c.y);
+  await expect(page.getByTestId('inspector-source')).toHaveAttribute('readonly', '');
 });
 
 test('of six apps on screen, the four largest are live', async ({ page }) => {
@@ -523,7 +581,7 @@ test('without a sandbox origin, apps stay cards and the inspector says why', asy
   await page.waitForTimeout(500);
   await expect(page.getByTestId('app-view')).toHaveCount(0);
   await page.mouse.dblclick(c.x + 100, c.y);
-  await expect(page.getByTestId('no-sandbox')).toContainText('Apps need a sandbox origin to run');
+  await expect(page.getByTestId('no-sandbox')).toContainText('needs a sandbox origin to run');
 });
 
 test('canvas apps stay shut until Labs turns them on', async ({ page }) => {
@@ -541,7 +599,7 @@ test.beforeEach(async ({ page }) => {
 test('on a board shared read-only, the inspector shows the source and changes nothing', async ({
   page,
 }) => {
-  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page);
   await page.route('**/api/shared/session', (route) =>
     route.fulfill({ json: { member: false, boardId: BOARD, title: 'Apps', sharedBy: 'Ada' } }),
   );

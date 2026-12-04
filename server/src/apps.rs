@@ -99,17 +99,56 @@ pub const OWN_SETUP: &str = "#setup";
 
 const MAX_LITERAL: usize = 4 * 1024;
 
-/// A whole HTML document: what an app's source must be.
-pub fn check_html(html: &str) -> Result<(), String> {
-    let head = html
+/// A program's first line (canvas/app-language), and the most it may hold.
+const LANG: &str = "openui 1";
+const MAX_PROGRAM: usize = 16 * 1024;
+
+fn first_line(source: &str) -> &str {
+    let s = source.trim_start_matches([' ', '\t', '\r', '\n']);
+    s.split('\n')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches([' ', '\t', '\r'])
+}
+
+/// Whether an app's source is a program, by its first line: canvas-core's `isLang`.
+pub fn is_lang(source: &str) -> bool {
+    first_line(source) == LANG
+}
+
+/// What an app's source must be: a program, which only clients parse, or a
+/// whole HTML document.
+pub fn check_source(source: &str) -> Result<(), String> {
+    if is_lang(source) {
+        return if source.len() > MAX_PROGRAM {
+            Err(format!(
+                "a program is at most {} KiB; this one is {} bytes",
+                MAX_PROGRAM / 1024,
+                source.len()
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    let line = first_line(source);
+    if line == "openui" || line.starts_with("openui ") {
+        return Err(format!(
+            "'{}' is not a version there is; a program starts with the line '{LANG}'",
+            line.chars().take(40).collect::<String>()
+        ));
+    }
+    let head: String = source
         .trim_start()
-        .get(..200)
-        .unwrap_or(html.trim_start())
+        .chars()
+        .take(20)
+        .collect::<String>()
         .to_ascii_lowercase();
     if head.starts_with("<!doctype html") || head.starts_with("<html") {
         Ok(())
     } else {
-        Err("an app's source must be a whole HTML document, starting with <!doctype html> or <html>".into())
+        Err(format!(
+            "an app's source must be a program, starting with the line '{LANG}', or a whole HTML document, starting with <!doctype html> or <html>"
+        ))
     }
 }
 
@@ -787,6 +826,8 @@ pub struct Moved {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     NeverRun,
+    /// A program that has never run, and has nothing linked or set as these.
+    Waiting(Vec<String>),
     Fresh,
     Stale(Vec<Moved>),
     Error(String),
@@ -800,7 +841,7 @@ impl State {
     pub fn behind(&self) -> bool {
         matches!(
             self,
-            State::NeverRun | State::Stale(_) | State::UpstreamStale(_)
+            State::NeverRun | State::Waiting(_) | State::Stale(_) | State::UpstreamStale(_)
         )
     }
     fn failed(&self) -> bool {
@@ -810,6 +851,7 @@ impl State {
     pub fn to_json(&self) -> Value {
         match self {
             State::NeverRun => json!({ "state": "never run" }),
+            State::Waiting(names) => json!({ "state": "waiting for inputs", "names": names }),
             State::Fresh => json!({ "state": "fresh" }),
             State::Stale(moved) => {
                 json!({ "state": "stale", "moved": moved.iter().map(|m| json!({ "itemId": m.item, "was": m.was, "now": m.now })).collect::<Vec<_>>() })
@@ -861,6 +903,38 @@ pub fn status(
         );
     }
     done
+}
+
+/// Programs that have never run and lack a required input wait for it, rather
+/// than run into an error: from `status`, each app's body and the links. An
+/// app waiting is behind, as one never run is, so nothing downstream differs.
+pub fn wait_for_inputs<'a>(
+    states: &mut HashMap<String, State>,
+    apps: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    links: &[crate::boards::LinkRow],
+) {
+    for (id, body) in apps {
+        if !matches!(states.get(id), Some(State::NeverRun)) {
+            continue;
+        }
+        let body = AppBody::parse(body);
+        if body.mcp.is_some() || !is_lang(&body.html) {
+            continue;
+        }
+        let names: Vec<String> = declared(&body.html)
+            .into_iter()
+            .map(|d| d.name)
+            .filter(|n| {
+                !body.literals.contains_key(n)
+                    && !links.iter().any(|l| {
+                        l.link_type == "feeds" && l.to_item == id && l.name.as_ref() == Some(n)
+                    })
+            })
+            .collect();
+        if !names.is_empty() {
+            states.insert(id.into(), State::Waiting(names));
+        }
+    }
 }
 
 /// What [`status`] reads, in one place.
@@ -961,6 +1035,105 @@ fn state_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_is_its_first_line_exactly() {
+        for ok in [
+            "openui 1\nroot = App([], {})",
+            "\n \r\n openui 1 \r\nx",
+            "openui 1",
+        ] {
+            assert!(is_lang(ok) && check_source(ok).is_ok(), "{ok:?}");
+        }
+        for (no, why) in [
+            ("openui 10\nx", "not a version"),
+            ("openui\nx", "not a version"),
+            ("openui 1 x\n", "not a version"),
+            ("# openui 1\n", "must be a program"),
+            ("plain text", "must be a program"),
+        ] {
+            assert!(!is_lang(no), "{no:?}");
+            assert!(check_source(no).unwrap_err().contains(why), "{no:?}");
+        }
+        let long = format!("openui 1\n{}", "#".repeat(MAX_PROGRAM));
+        assert!(check_source(&long).unwrap_err().contains("16 KiB"));
+    }
+
+    #[test]
+    fn a_program_declares_what_it_cannot_run_without() {
+        let names = |s: &str| {
+            declared(&format!("openui 1\n{s}"))
+                .into_iter()
+                .map(|d| d.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(
+                "$a = null\n  $b=null # why\n$c = null // so\r\n$d = 1\n$e = nullx\nf = null\n# $g = null\nt = \"$h = null\"\n$i = \"null\""
+            ),
+            ["a", "b", "c"]
+        );
+        // The fixtures, as agents write them.
+        for (source, wants) in [
+            (
+                include_str!("../../web/e2e/fixtures/apps/cabin-load.oui"),
+                "appliances",
+            ),
+            (
+                include_str!("../../web/e2e/fixtures/apps/cabin-battery.oui"),
+                "battery_kwh load_wh",
+            ),
+            (
+                include_str!("../../web/e2e/fixtures/apps/cabin-verdict.oui"),
+                "solar battery load roof",
+            ),
+            (include_str!("../../web/e2e/fixtures/apps/rack.oui"), ""),
+        ] {
+            let names: Vec<String> = declared(source).into_iter().map(|d| d.name).collect();
+            assert_eq!(names.join(" "), wants);
+        }
+    }
+
+    #[test]
+    fn a_program_that_never_ran_waits_for_what_it_needs() {
+        let body = |literals: Value| {
+            json!({ "title": "t", "html": "openui 1\n$x = null\n$y = null\nroot = App([], {})", "literals": literals })
+                .to_string()
+        };
+        let link = |name: &str| crate::boards::LinkRow {
+            id: "l".into(),
+            from_item: "n1".into(),
+            from_element: None,
+            to_item: "a1".into(),
+            to_element: None,
+            link_type: "feeds".into(),
+            created_by: None,
+            created_by_agent: None,
+            created_at: String::new(),
+            view: None,
+            path: None,
+            name: Some(name.into()),
+        };
+        let state = |literals: Value, links: &[crate::boards::LinkRow], from: State| {
+            let mut s = HashMap::from([("a1".to_string(), from)]);
+            let b = body(literals);
+            wait_for_inputs(&mut s, [("a1", Some(b.as_str()))], links);
+            s.remove("a1").unwrap()
+        };
+        assert_eq!(
+            state(json!({}), &[], State::NeverRun),
+            State::Waiting(vec!["x".into(), "y".into()])
+        );
+        assert_eq!(
+            state(json!({ "x": 1 }), &[link("z")], State::NeverRun),
+            State::Waiting(vec!["y".into()])
+        );
+        assert_eq!(
+            state(json!({ "x": 1 }), &[link("y")], State::NeverRun),
+            State::NeverRun
+        );
+        assert_eq!(state(json!({}), &[], State::Fresh), State::Fresh);
+    }
 
     #[test]
     fn the_kit_goes_first_in_the_head_and_carries_only_colours() {
@@ -1189,7 +1362,7 @@ mod tests {
         assert!(check_path("rows.0.total").is_ok());
         assert!(check_path("a..b").is_err() && check_path("").is_err());
         assert!(check_input_name("n3.frontmatter").is_ok() && check_input_name("a b").is_err());
-        assert!(check_html("<!DOCTYPE html><p>").is_ok() && check_html("<p>").is_err());
+        assert!(check_source("<!DOCTYPE html><p>").is_ok() && check_source("<p>").is_err());
     }
 
     #[test]
@@ -1572,6 +1745,28 @@ pub struct Declared {
 /// array of `{ name, description?, schema? }`. Read, never run; anything
 /// unreadable declares nothing.
 pub fn declared(html: &str) -> Vec<Declared> {
+    if is_lang(html) {
+        // `$name = null` on a line of its own, as canvas-core's `requiredInputs`:
+        // an input the program cannot run without.
+        return html
+            .lines()
+            .filter_map(|l| {
+                let (n, v) = l
+                    .trim_start_matches([' ', '\t'])
+                    .strip_prefix('$')?
+                    .split_once('=')?;
+                let n = n.trim_end_matches([' ', '\t']);
+                let v = v.split('#').next()?.split("//").next()?;
+                let name = n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                (name && v.trim() == "null" && check_input_name(n).is_ok()).then(|| Declared {
+                    name: n.into(),
+                    description: None,
+                    schema: None,
+                })
+            })
+            .collect();
+    }
     let lower = html.to_ascii_lowercase();
     let Some(at) = ["id=\"visarium-inputs\"", "id='visarium-inputs'"]
         .iter()
@@ -1795,6 +1990,54 @@ pub fn same_inputs(
         && now
             .iter()
             .all(|(k, v)| was.get(k).map_or(!item(k), |w| w == v))
+}
+
+/// How long app_run waits for the apps it reads from to catch up; tests shorten it.
+pub static UPSTREAM_WAIT_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(30_000);
+
+/// The apps this one reads from, directly or further up, whose latest output
+/// was not computed from what they read now: they have yet to catch up, and
+/// running this one before they do would read their old outputs.
+pub async fn pending_upstream(
+    db: &sqlx::SqlitePool,
+    board: &Uuid,
+    app: &Uuid,
+) -> sqlx::Result<Vec<String>> {
+    let board = board.to_string();
+    let mut conn = db.acquire().await?;
+    let (mut todo, mut seen, mut pending) = (vec![app.to_string()], vec![app.to_string()], vec![]);
+    while let Some(at) = todo.pop() {
+        let up: Vec<String> = sqlx::query_scalar(
+            "SELECT l.from_item FROM canvas_link l JOIN canvas_item i ON i.id = l.from_item
+              WHERE l.canvas_id = ? AND l.to_item = ? AND l.link_type = 'feeds' AND i.kind = 'app'",
+        )
+        .bind(&board)
+        .bind(&at)
+        .fetch_all(&mut *conn)
+        .await?;
+        for u in up {
+            if seen.contains(&u) {
+                continue;
+            }
+            seen.push(u.clone());
+            let now = input_stamps(&mut conn, &board, &u).await?;
+            let was: Option<String> = sqlx::query_scalar(
+                "SELECT input_revs FROM app_output WHERE item_id = ? ORDER BY version DESC LIMIT 1",
+            )
+            .bind(&u)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let caught_up = was
+                .and_then(|w| serde_json::from_str::<serde_json::Map<String, Value>>(&w).ok())
+                .is_some_and(|w| same_inputs(&w, &now));
+            if !caught_up {
+                pending.push(u.clone());
+            }
+            todo.push(u);
+        }
+    }
+    Ok(pending)
 }
 
 /// For an app on this board: its inputs now, and whether its latest output is

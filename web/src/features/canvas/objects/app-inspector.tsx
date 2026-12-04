@@ -1,6 +1,6 @@
 /**
  * An app, under the hood (canvas/app-inspector): double-clicking an app shows
- * its HTML source beside what it reads and what it leaves, the way a note or a
+ * its source (a program or an HTML document) beside what it reads and what it leaves, the way a note or a
  * diagram shows its source. Every change is an ordinary board change: one
  * undoable `app.set`, `link.set` or `link.delete`, the same an agent makes.
  *
@@ -16,6 +16,7 @@ import {
   type CanvasItem,
   type CanvasOperationBody,
   type ItemId,
+  isLang,
   type LinkId,
   OWN_SETUP,
   OWN_SOURCE,
@@ -24,7 +25,8 @@ import {
 } from '@visarium/canvas-core';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { type AppInventory, appInventory } from '~/api/boards';
-import { canvasAppsOn } from '~/app/labs';
+import { useCanvasApps } from '~/app/labs';
+import { checkSource } from '../openui/run';
 import { localToWorld } from './interact';
 import { appStateLabel } from './layout';
 import { viewsOf } from './links';
@@ -33,6 +35,8 @@ import { APP_BAND } from './style';
 /** Smallest the inspector is drawn, in screen px, however small the app. */
 const MIN_W = 640;
 const MIN_H = 420;
+/** How long the source keeps still before it is checked. */
+const CHECK_MS = 300;
 const NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /** A whole HTML document, as the server requires of an app's source. */
@@ -47,8 +51,10 @@ export function preview(v: unknown, max = 60): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-/** Why an app is stale, in words: `n1 changed`, `source changed`, `inputs changed`. */
+/** Why an app is behind, in words: `n1 changed`, `source changed`, `nothing linked or set as site`. */
 export function staleReasons(state: AppState | undefined, refOf: (id: string) => string): string {
+  if (state?.state === 'waiting for inputs')
+    return `nothing linked or set as ${state.names.join(', ')}`;
   if (state?.state !== 'stale') return '';
   return state.moved
     .map((m) =>
@@ -128,21 +134,39 @@ export function AppInspector(p: AppInspectorProps) {
     };
   }, [p.revision, p.boardId, item.id]);
 
+  /** What is wrong with the source as it is, whatever the app's inputs. */
+  const problemsOf = async (text: string): Promise<string> => {
+    if (isLang(text)) return (await checkSource(text)).join('\n');
+    return isHtmlDocument(text)
+      ? ''
+      : "An app's source must be a program, starting with the line openui 1, or a whole HTML document, starting with <!doctype html> or <html>.";
+  };
+  // While a program is written, what is wrong with it shows.
+  const changed = !!app && source !== app.html;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the text is the trigger
+  useEffect(() => {
+    if (readOnly || !changed || !isLang(source)) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void problemsOf(source).then((e) => current && setError(e));
+    }, CHECK_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [source]);
+
   /** Saves the source if it changed; false when it cannot be saved. */
-  const save = (): boolean => {
-    if (!app || readOnly || source === app.html) return true;
-    if (!isHtmlDocument(source)) {
-      setError(
-        "An app's source must be a whole HTML document, starting with <!doctype html> or <html>.",
-      );
-      return false;
-    }
-    setError('');
+  const save = async (): Promise<boolean> => {
+    if (!app || readOnly || !changed) return true;
+    const wrong = await problemsOf(source);
+    setError(wrong);
+    if (wrong) return false;
     commit({ type: 'app.set', itemId: item.id, html: source });
     return true;
   };
-  const close = () => {
-    if (save()) p.onClose();
+  const close = async () => {
+    if (await save()) p.onClose();
   };
   const closeRef = useRef(close);
   closeRef.current = close;
@@ -157,14 +181,14 @@ export function AppInspector(p: AppInspectorProps) {
   // Escape, unless a field elsewhere has the keys (one it removed leaves none).
   useEffect(() => {
     const away = (e: PointerEvent) => {
-      if (!root.current?.contains(e.target as Node)) closeRef.current();
+      if (!root.current?.contains(e.target as Node)) void closeRef.current();
     };
     const onEscape = (e: KeyboardEvent) => {
       const at = document.activeElement;
       const ours = !at || at === document.body || root.current?.contains(at);
       if (e.key === 'Escape' && !e.defaultPrevented && ours) {
         e.preventDefault();
-        closeRef.current();
+        void closeRef.current();
       }
     };
     window.addEventListener('pointerdown', away, true);
@@ -227,6 +251,8 @@ export function AppInspector(p: AppInspectorProps) {
 
   const width = Math.max(MIN_W, p.at.width);
   const height = Math.max(MIN_H, p.at.height);
+  /** Only an HTML or MCP app needs the sandbox. */
+  const noSandbox = p.noSandbox && (!!app.mcp || !isLang(app.html));
   const label = appStateLabel(p.state);
   const output = app.output;
   const refOf = (id: string) => inv?.inputs.find((r) => r.itemId === id)?.ref ?? 'an input';
@@ -244,7 +270,7 @@ export function AppInspector(p: AppInspectorProps) {
       onKeyDown={(e) => {
         if (e.key === 's' && (e.metaKey || e.ctrlKey)) {
           e.preventDefault();
-          save();
+          void save();
         }
       }}
     >
@@ -257,12 +283,12 @@ export function AppInspector(p: AppInspectorProps) {
           {app.title || 'App'}
         </span>
         {readOnly ? <span>read only</span> : null}
-        {readOnly || p.noSandbox ? null : (
+        {readOnly || noSandbox ? null : (
           <button
             type="button"
             data-testid="inspector-run"
-            onClick={() => {
-              if (save()) p.onRun();
+            onClick={async () => {
+              if (await save()) p.onRun();
             }}
             className="rounded px-1.5 uppercase hover:text-ink"
           >
@@ -278,19 +304,20 @@ export function AppInspector(p: AppInspectorProps) {
           Close
         </button>
       </div>
-      {p.noSandbox ? (
+      {noSandbox ? (
         <p
           className="flex-none border-line border-b px-3 py-1 text-ink-dim"
           data-testid="no-sandbox"
         >
-          Apps need a sandbox origin to run: this server has none, so apps show as cards. Open the
-          board in the desktop app, or ask its operator to set one.
+          This app needs a sandbox origin to run: this server has none, so it shows as a card. Open
+          the board in the desktop app, or ask its operator to set one.
         </p>
       ) : null}
       {error ? (
         <p
           role="alert"
-          className="flex-none border-line border-b bg-surface-raised px-3 py-1 text-ink"
+          data-testid="inspector-error"
+          className="flex-none whitespace-pre-line border-line border-b bg-surface-raised px-3 py-1 text-ink"
         >
           {error}
         </p>
@@ -484,7 +511,7 @@ export function AppInspector(p: AppInspectorProps) {
           </Section>
           <Section title="Outputs" testid="inspector-outputs">
             <li className="text-ink" data-testid="output-status">
-              {why ? 'stale' : label.text}
+              {why ? p.state?.state : label.text}
               {why ? <span className="text-ink-dim"> ({why})</span> : null}
               {inv?.held ? (
                 <span className="block text-[12px] text-ink-dim" data-testid="output-held">
@@ -690,6 +717,7 @@ export interface AppInspectorDeps {
 
 /** Which app's inspector is open, and its overlay (canvas/app-inspector). */
 export function useAppInspector(d: AppInspectorDeps) {
+  const [appsOn] = useCanvasApps();
   const [open, setOpen] = useState<ItemId | null>(null);
   /** Bumped by every applied operation while it is open: it reads the board again. */
   const [applied, setApplied] = useState(0);
@@ -701,7 +729,7 @@ export function useAppInspector(d: AppInspectorDeps) {
 
   const inspect = (target: CanvasItem) => {
     if (target.content.kind !== 'app' || !d.boardId) return;
-    if (!canvasAppsOn()) {
+    if (!appsOn) {
       d.notify('Canvas apps are a Labs experiment: turn them on in Settings → Labs.');
       return;
     }

@@ -1,6 +1,7 @@
 import { execSync } from 'node:child_process';
 import { expect, type Page, test } from '@playwright/test';
 import { call, fixture, idsOf, newBoard, SERVER, showBoard } from './apps-server';
+import { canvasApps } from './session';
 
 /**
  * Profiles the live-view cap (openspec canvas-apps-live 11.3): a board with 4
@@ -123,10 +124,7 @@ test('4 live chart apps and 20 cards: frame times and memory', async ({ page, br
   const measure = async (apps: boolean) => {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const p = await ctx.newPage();
-    await p.addInitScript(
-      (on) => localStorage.setItem('visarium.labs.canvasApps', on ? 'on' : 'off'),
-      apps,
-    );
+    await canvasApps(p, apps);
     await p.goto(SERVER);
     await showBoard(p, board, all);
     if (apps) await expect(p.getByTestId('app-view')).toHaveCount(4, { timeout: 30_000 });

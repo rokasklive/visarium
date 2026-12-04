@@ -1404,7 +1404,7 @@ async fn apply_one(tx: &mut Transaction<'_, Sqlite>, board: &str, op: &Op) -> Ap
                         "an MCP app's view comes from its server; it has no HTML to edit",
                     ));
                 }
-                crate::apps::check_html(h).map_err(ApiError::bad_request)?;
+                crate::apps::check_source(h).map_err(ApiError::bad_request)?;
                 if *h != b.html {
                     b.html = h.clone();
                     b.source_rev += 1;
@@ -2453,7 +2453,14 @@ pub async fn snapshot_of(db: &sqlx::SqlitePool, id: &str) -> ApiResult<serde_jso
             .filter(|r| r.kind == "app")
             .map(|r| (r.id.as_str(), r.body.as_deref())),
     );
-    let states = crate::apps::status(&apps, &content_revs, &own, &feeds, &outputs);
+    let mut states = crate::apps::status(&apps, &content_revs, &own, &feeds, &outputs);
+    crate::apps::wait_for_inputs(
+        &mut states,
+        rows.iter()
+            .filter(|r| r.kind == "app")
+            .map(|r| (r.id.as_str(), r.body.as_deref())),
+        &link_rows,
+    );
     let items: Vec<_> = items
         .into_iter()
         .map(|(r, content)| {

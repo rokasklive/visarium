@@ -310,7 +310,8 @@ async fn the_fixture_board_loads_whole() {
 fn the_eval_set_is_well_formed() {
     let eval: Value = serde_json::from_str(EVAL).unwrap();
     let tasks = eval["tasks"].as_array().unwrap();
-    assert!((6..=12).contains(&tasks.len()));
+    let apps = tasks.iter().filter(|t| t["check"]["kind"] == "app").count();
+    assert!((6..=12).contains(&(tasks.len() - apps)) && apps >= 12);
     for t in tasks {
         assert!(t["id"].as_str().is_some_and(|s| !s.is_empty()), "{t}");
         assert!(t["prompt"].as_str().is_some_and(|s| s.len() > 20), "{t}");
@@ -465,7 +466,7 @@ async fn the_protocol_is_stateless_json_rpc() {
     assert!(text.starts_with("# Offline sync"), "{text}");
 
     let tools = w.rpc("tools/list", json!({})).await;
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 23);
     assert!(tools["ttlMs"].as_u64().unwrap() > 0);
     for t in tools["tools"].as_array().unwrap() {
         assert!(
@@ -509,8 +510,8 @@ async fn the_protocol_is_stateless_json_rpc() {
     let listed = w.rpc("tools/list", json!({})).await;
     assert_eq!(listed["resultType"], "complete");
     assert_eq!(
-        listed["cacheScope"], "private",
-        "the list depends on the caller's grant"
+        listed["cacheScope"], "public",
+        "the list is the same for every caller"
     );
     assert_eq!(w.rpc("ping", json!({})).await["resultType"], "complete");
 
@@ -1949,12 +1950,10 @@ async fn board_tools_need_the_grant_and_say_where_to_turn_it_on() {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect()
     };
+    // Listed without the grant too: a client connected before it was given
+    // never fetches the list again (listChanged is false).
     let off = names(w.rpc("tools/list", json!({})).await);
-    assert!(
-        !off.iter()
-            .any(|n| n.starts_with("board_") && n != "board_read"),
-        "{off:?}"
-    );
+    assert!(off.iter().any(|n| n == "board_create"), "{off:?}");
     let refused = w.fails("board_create", json!({ "title": "Demo" })).await;
     assert!(
         refused.contains("Manage boards") && refused.contains("Settings → Agents"),
@@ -3243,10 +3242,19 @@ async fn an_agent_creates_connects_reads_and_runs_apps() {
         "{read}"
     );
 
-    // The run ends without an output (its view closed, or an input moved): superseded.
+    // a2 reads a1, which has yet to catch up: a run of a2 waits for it, and
+    // says so rather than running on a1's old output.
+    visarium::apps::UPSTREAM_WAIT_MS.store(300, std::sync::atomic::Ordering::Relaxed);
     let board = uuid::Uuid::parse_str(&w.board).unwrap();
     let a2 = uuid::Uuid::parse_str(&w.data().await.resolve_item("a2").unwrap().id).unwrap();
     w.app.rooms.mount(&board, a2, uuid::Uuid::new_v4(), true);
+    let waiting = w.ok("app_run", json!({ "board": b, "ref": "a2" })).await;
+    assert!(waiting.starts_with("waiting: a2 reads a1,"), "{waiting}");
+    let viewer = fake_viewer(&w, a1, json!({ "premium": 1300, "tier": "gold" }));
+    w.ok("app_run", json!({ "board": b, "ref": "a1" })).await;
+    viewer.await.unwrap();
+
+    // The run ends without an output (its view closed, or an input moved): superseded.
     let rooms = w.app.clone();
     let closer = tokio::spawn(async move {
         while !rooms.rooms.running(&board, a2) {
@@ -3491,6 +3499,7 @@ async fn an_agent_reads_edits_and_feeds_an_app_by_field() {
     ] {
         assert!(guide.contains(needle), "the guide mentions {needle}");
     }
+    assert!(guide.contains("# App programs"));
     let tools = w.rpc("tools/list", json!({})).await;
     let app_create = tools["tools"]
         .as_array()
@@ -3499,7 +3508,96 @@ async fn an_agent_reads_edits_and_feeds_an_app_by_field() {
         .find(|t| t["name"] == "app_create")
         .unwrap()
         .to_string();
-    assert!(app_create.contains(".series-1") && app_create.contains("tfoot"));
+    assert!(app_create.contains("openui 1") && app_create.contains("app_guide"));
+    assert!(app_create.len() < 5000, "{}", app_create.len());
+    let app_guide = w.ok("app_guide", json!({})).await;
+    for needle in [
+        "@Columns(",
+        "Plan(width",
+        "16 KiB",
+        "cats = @GroupSum",
+        ".series-1",
+        "tfoot",
+    ] {
+        assert!(app_guide.contains(needle), "{needle}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_is_made_from_a_program_or_a_page_and_nothing_else() {
+    let w = world().await;
+    let b = json!("Offline sync");
+    let program = "openui 1\n$appliances = null\n$rate = null # a literal\nroot = App([], {})";
+    let made = w
+        .ok(
+            "app_create",
+            json!({ "board": b, "title": "Load", "source": program, "literals": { "rate": 1 } }),
+        )
+        .await;
+    assert!(
+        made.contains("literals: appliances.") && made.contains("app_run(ref: \"a1\")"),
+        "{made}"
+    );
+    // `html` is the same thing, for both kinds.
+    for html in [program, PREMIUM_HTML] {
+        w.ok(
+            "app_create",
+            json!({ "board": b, "title": "Old name", "html": html }),
+        )
+        .await;
+    }
+    let source = async |r: &str| {
+        w.ok("item_read", json!({ "board": b, "ref": r, "source": true }))
+            .await
+    };
+    assert!(
+        source("a1")
+            .await
+            .contains(&format!("```openui\n{program}\n```"))
+    );
+    assert!(source("a2").await.contains("Program, "));
+    assert!(source("a3").await.contains("```html\n"));
+
+    let no = w
+        .fails(
+            "item_create",
+            json!({ "board": b, "kind": "note", "source": program }),
+        )
+        .await;
+    assert!(no.contains("app_create"), "{no}");
+    for plain in ["Totals the load", "openui 2\nroot = App([], {})"] {
+        let no = w
+            .fails(
+                "app_create",
+                json!({ "board": b, "title": "No", "source": plain }),
+            )
+            .await;
+        assert!(
+            no.contains("'openui 1'") && no.contains("Nothing was created"),
+            "{no}"
+        );
+    }
+    let rev = w.data().await.resolve_item("a1").unwrap().revision;
+    let no = w
+        .fails(
+            "item_edit",
+            json!({ "board": b, "ref": "a1", "base_rev": rev, "source": "Totals the load" }),
+        )
+        .await;
+    assert!(
+        no.contains("<!doctype html>") && no.contains("Nothing was changed"),
+        "{no}"
+    );
+    for (key, text) in [
+        ("source", "openui 1\nroot = App([], {a: 1})"),
+        ("html", PREMIUM_HTML),
+    ] {
+        let rev = w.data().await.resolve_item("a1").unwrap().revision;
+        let mut edit = json!({ "board": b, "ref": "a1", "base_rev": rev });
+        edit[key] = json!(text);
+        w.ok("item_edit", edit).await;
+        assert!(source("a1").await.contains(text));
+    }
 }
 
 #[tokio::test]
@@ -3526,7 +3624,15 @@ async fn an_app_off_screen_runs_in_a_client_that_has_the_board_open() {
     // Nobody has the board open: needs_viewer, and the board is unchanged.
     let before = w.revision().await;
     let ran = w.ok("app_run", json!({ "board": b, "ref": "a1" })).await;
-    assert!(ran.starts_with("needs_viewer"), "{ran}");
+    assert!(ran.contains("Canvas apps is off for your person"), "{ran}");
+    // The switch is on the account: with it on, the message turns to the board.
+    sqlx::query("UPDATE app_user SET labs_canvas_apps = 1 WHERE id = ?")
+        .bind(&w.user)
+        .execute(&w.app.db)
+        .await
+        .unwrap();
+    let ran = w.ok("app_run", json!({ "board": b, "ref": "a1" })).await;
+    assert!(ran.contains("nobody has this board open"), "{ran}");
     assert_eq!(w.revision().await, before);
 
     // Board open, app not on screen, the note changed: a ready client runs it.
@@ -3673,4 +3779,31 @@ async fn an_agent_runs_a_tool_backed_app_with_no_browser_open() {
     );
     assert!(read.contains("after "), "credited to the edit: {read}");
     server.stop.abort();
+}
+
+#[tokio::test]
+async fn an_agent_sizes_an_app_when_it_makes_it_and_after() {
+    let w = world().await;
+    let b = json!("Offline sync");
+    let made = w
+        .ok(
+            "app_create",
+            json!({ "board": b, "title": "Wide", "source": PREMIUM_HTML, "width": 640, "height": 300 }),
+        )
+        .await;
+    let a = created_ref(&made);
+    let size = |d: &BoardData| {
+        let i = d.resolve_item(&a).unwrap();
+        (i.width, i.height)
+    };
+    assert_eq!(size(&w.data().await), (640.0, 300.0));
+    let said = w
+        .ok("item_edit", json!({ "board": b, "ref": a, "width": "800" }))
+        .await;
+    assert!(said.contains("sized it 800×300"), "{said}");
+    assert_eq!(size(&w.data().await), (800.0, 300.0));
+    let refused = w
+        .fails("item_edit", json!({ "board": b, "ref": a, "height": 20 }))
+        .await;
+    assert!(refused.contains("height must be"), "{refused}");
 }

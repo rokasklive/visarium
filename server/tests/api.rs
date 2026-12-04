@@ -3538,6 +3538,21 @@ async fn the_manage_boards_grant_starts_off_and_persists() {
         c.get("/api/agent-settings").await.json()["localAgentsManageBoards"],
         true
     );
+    // Labs follow the account, so every browser sees the same switch.
+    assert_eq!(
+        c.get("/api/accounts/me/labs").await.json(),
+        json!({ "canvasApps": false })
+    );
+    c.json(
+        "PATCH",
+        "/api/accounts/me/labs",
+        json!({ "canvasApps": true }),
+    )
+    .await;
+    assert_eq!(
+        c.get("/api/accounts/me/labs").await.json(),
+        json!({ "canvasApps": true })
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

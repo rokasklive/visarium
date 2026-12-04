@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { call, fixture, idsOf, newBoard, SERVER, showBoard, xsrf } from './apps-server';
+import { canvasApps } from './session';
 
 /**
  * Apps run automatically (canvas/apps, openspec canvas-apps-live group 7),
@@ -16,7 +17,7 @@ test('an edit to the note runs the whole chain on its own, credited to the edit'
 }) => {
   test.setTimeout(120_000);
   const request = page.request;
-  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page);
   await page.goto(SERVER);
   const board = await newBoard(page, 'Reactive');
   const b = { board };

@@ -1,0 +1,12 @@
+openui 1
+$site = null
+root = App([Figure("Panels that fit", max), Cells(cols, rows, want), verdict], {fits: want <= max, max: max, wanted: want}, want <= max ? want + " panels fit; room for " + max : "Only " + max + " of " + want + " panels fit")
+want = @Sum([$site.panels])
+PW = 1.13
+PH = 1.72
+GAP = 0.05
+EDGE = 0.4
+cols = @Max([0, @Floor(($site.roof_width_m - 2 * EDGE + GAP) / (PW + GAP))])
+rows = @Max([0, @Floor(($site.roof_depth_m - 2 * EDGE + GAP) / (PH + GAP))])
+max = cols * rows
+verdict = want <= max ? Badge("Fits", "good") : Badge("Too many", "bad")

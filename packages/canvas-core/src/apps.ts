@@ -22,8 +22,21 @@ export interface Moved {
   readonly now?: number;
 }
 
+/** The first line of an app source that is a program, not an HTML document (canvas/app-language). */
+export const LANG_VERSION_LINE = /^[ \t\r\n]*openui 1[ \t\r]*(?:\n|$)/;
+/** Whether an app's source is a program. The server's `apps.rs::is_lang`. */
+export const isLang = (source: string): boolean => LANG_VERSION_LINE.test(source);
+
+/** `$name = null` on a line of its own: an input a program cannot run without. */
+const REQUIRED = /^[ \t]*\$([A-Za-z_]\w*)[ \t]*=[ \t]*null[ \t\r]*(?:(?:#|\/\/).*)?$/gm;
+/** The inputs a program requires; an HTML app's may be optional, so it has none. */
+export const requiredInputs = (source: string): string[] =>
+  isLang(source) ? [...source.matchAll(REQUIRED)].map((m) => m[1] as string) : [];
+
 export type AppState =
   | { readonly state: 'never run' }
+  /** A program that has never run, and has nothing linked or set as these. */
+  | { readonly state: 'waiting for inputs'; readonly names: readonly string[] }
   | { readonly state: 'fresh' }
   | { readonly state: 'stale'; readonly moved: readonly Moved[] }
   | { readonly state: 'error'; readonly error: string }
@@ -31,7 +44,10 @@ export type AppState =
   | { readonly state: 'upstream error'; readonly from: readonly string[] };
 
 const behind = (s: AppState) =>
-  s.state === 'never run' || s.state === 'stale' || s.state === 'upstream stale';
+  s.state === 'never run' ||
+  s.state === 'waiting for inputs' ||
+  s.state === 'stale' ||
+  s.state === 'upstream stale';
 const failed = (s: AppState) => s.state === 'error' || s.state === 'upstream error';
 
 /** Every app's state on the board. */
@@ -52,7 +68,13 @@ export function appStates(doc: CanvasDocument): Map<ItemId, AppState> {
     const sources = feeds.filter((l) => l.to.itemId === id).map((l) => l.from.itemId as string);
     let state: AppState;
     if (!output) {
-      state = { state: 'never run' };
+      const c = item?.content.kind === 'app' ? item.content : undefined;
+      const given = new Set([
+        ...feeds.filter((l) => l.to.itemId === id).map((l) => l.name),
+        ...Object.keys(c?.literals ?? {}),
+      ]);
+      const names = c?.mcp ? [] : requiredInputs(c?.html ?? '').filter((n) => !given.has(n));
+      state = names.length ? { state: 'waiting for inputs', names } : { state: 'never run' };
     } else {
       const moved: Moved[] = [];
       for (const s of sources) {

@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import { call, idsOf, newBoard, rectOf, SERVER, showBoard } from './apps-server';
+import { canvasApps } from './session';
 
 /**
  * MCP servers as a source (canvas/app-sources, openspec canvas-apps-live
@@ -35,7 +36,7 @@ test('an app from an MCP server runs its tool on the server and calls tools from
 }) => {
   test.setTimeout(120_000);
   const request = page.request;
-  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await canvasApps(page);
   await page.goto(SERVER);
   const board = await newBoard(page, 'MCP');
   const b = { board };

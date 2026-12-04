@@ -2459,6 +2459,11 @@ export interface AgentSettings {
     localAgentsManageBoards: boolean;
 }
 
+/** Labs experiments, kept on the account. */
+export interface Labs {
+    canvasApps: boolean;
+}
+
 /** A token just made: the only response that ever carries the secret. */
 export interface NewAgentToken {
     id: string;
@@ -2579,6 +2584,11 @@ export interface paths {
         parameters: NoParams;
         get: Read<NoParams, { 200: Json<AgentSettings> }>;
         patch: Op<NoParams, Body<{ localAgentsManageBoards: boolean }>, { 200: Json<AgentSettings> }>;
+    };
+    "/api/accounts/me/labs": {
+        parameters: NoParams;
+        get: Read<NoParams, { 200: Json<Labs> }>;
+        patch: Op<NoParams, Body<Labs>, { 200: Json<Labs> }>;
     };
     "/api/accounts/me/identities": {
         parameters: NoParams;

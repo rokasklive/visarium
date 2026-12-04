@@ -1,0 +1,15 @@
+openui 1
+$solar = null
+$battery = null
+$load = null
+$roof = null
+$max_appliance_w = 2000
+root = App([ready ? Badge("Ready to order", "good") : Badge("Not yet", "bad"), table], {ready: ready, failing: failing.name}, ready ? "Ready to order" : "Not yet: " + @Join(failing.name, "; "), @Each(checks, "c", Task(c.task, c.ok)))
+checks = [c1, c2, c3, c4]
+c1 = {task: "t1", name: "Darkest month covered", ok: $solar.worstRatio >= 1, now: $solar.worstMonth + ", " + @Round($solar.worstRatio * 100) + "%"}
+c2 = {task: "t2", name: "Two days without sun", ok: $battery.days >= 2, now: @Fixed($battery.days, 1) + " days"}
+c3 = {task: "t3", name: "Nothing over " + @Fixed($max_appliance_w / 1000, 1) + " kW", ok: $load.largest.watts <= $max_appliance_w, now: @Fixed($load.largest.watts / 1000, 1) + " kW"}
+c4 = {task: "t4", name: "Panels fit the roof", ok: $roof.fits, now: $roof.wanted + " of " + $roof.max + " spaces"}
+failing = @Filter(checks, "ok", "==", false)
+ready = @Count(failing) == 0
+table = Table([Col("Check", checks.name), Col("Now", checks.now), Col("Pass", @Each(checks, "c", c.ok ? "yes" : "no"))])

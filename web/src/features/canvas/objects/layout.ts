@@ -190,6 +190,8 @@ export function appStateLabel(s: AppState | undefined): { text: string; cls: str
     case undefined:
     case 'never run':
       return { text: 'never run', cls: 'never' };
+    case 'waiting for inputs':
+      return { text: `waiting for ${s.names.join(', ')}`, cls: 'never' };
     case 'fresh':
       return { text: 'fresh', cls: 'fresh' };
     case 'stale':

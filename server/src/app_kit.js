@@ -84,6 +84,23 @@
       });
       addEventListener('input', settle);
       settle();
+      // How tall the page draws, so the board can grow its card to fit.
+      new ResizeObserver(() =>
+        parent.postMessage(
+          {
+            jsonrpc: '2.0',
+            method: 'ui/notifications/size-changed',
+            params: {
+              width: innerWidth,
+              // What the content needs, not the window: scrollHeight is never less than the card.
+              height:
+                document.body.getBoundingClientRect().bottom +
+                Number.parseFloat(getComputedStyle(document.body).marginBottom),
+            },
+          },
+          '*',
+        ),
+      ).observe(document.body);
     });
   if (document.readyState === 'complete') watch();
   else addEventListener('load', watch);

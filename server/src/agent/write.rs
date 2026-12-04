@@ -708,6 +708,9 @@ async fn item_create(
     let (content, size) = match kind {
         "note" => {
             let source = arg_str(args, "source")?;
+            if crate::apps::is_lang(source) {
+                return Err("That is an app's program: make it an app with app_create(title, source). (For a note about a program, start it with other text.) Nothing was created.".into());
+            }
             (
                 Content {
                     kind: Some("note".into()),
@@ -832,15 +835,12 @@ async fn item_create(
         }
         "app" => {
             let title = arg_str(args, "title")?;
-            let html = arg_str(args, "html")?;
-            let head = html
-                .trim_start()
-                .get(..200)
-                .unwrap_or(html.trim_start())
-                .to_ascii_lowercase();
-            if !(head.starts_with("<!doctype html") || head.starts_with("<html")) {
-                return Err("html must be a whole HTML document, starting with <!doctype html> or <html>. Nothing was created.".into());
-            }
+            let html = match opt_str(args, "html") {
+                // `source` as it was called before there were programs.
+                Some(html) if opt_str(args, "source").is_none() => html,
+                _ => arg_str(args, "source")?,
+            };
+            crate::apps::check_source(html).map_err(|e| format!("{e}. Nothing was created."))?;
             let size = serde_json::to_string(&crate::apps::AppBody {
                 title: title.into(),
                 html: html.into(),
@@ -849,7 +849,7 @@ async fn item_create(
             .map_or(0, |b| b.len());
             if size > boards::MAX_APP_BODY {
                 return Err(format!(
-                    "The app is {} KiB; an app's HTML and title may be at most {} KiB. Nothing was created.",
+                    "The app is {} KiB; an app's source and title may be at most {} KiB. Nothing was created.",
                     size / 1024,
                     boards::MAX_APP_BODY / 1024
                 ));
@@ -873,8 +873,8 @@ async fn item_create(
                     setup_rev: None,
                     mcp: None,
                 },
-                // ponytail: one default size; an app fills whatever box it is given.
-                (360.0, 240.0),
+                // Its view fills the box; it also grows the box to fit what it shows.
+                app_size(args, (360.0, 240.0))?,
             )
         }
         other => {
@@ -1032,6 +1032,24 @@ async fn item_create(
                 .join(", ")
         ));
     }
+    if made.kind == "app" {
+        let body = crate::apps::AppBody::parse(made.body.as_deref());
+        let open: Vec<String> = crate::apps::declared(&body.html)
+            .into_iter()
+            .map(|d| d.name)
+            .filter(|n| !body.literals.contains_key(n))
+            .collect();
+        if !open.is_empty() {
+            text.push_str(&format!(
+                " Inputs to connect, with link(type: \"feeds\") or as literals: {}.",
+                open.join(", ")
+            ));
+        }
+        text.push_str(&format!(
+            " Then app_run(ref: \"{}\") says whether it works.",
+            made.short_ref()
+        ));
+    }
     text.push_str(&moved_aside(&after, &pushed));
     text.push_str(&format!(" Board is at rev {revision}."));
     text.push_str(&confirmed_by(caller, confirmed));
@@ -1084,6 +1102,28 @@ async fn stale_message(
 }
 
 /// `run`: `auto` (the default, stored as nothing) or `manual`.
+/// An app's box from `width` and `height`, each falling back to `now`.
+fn app_size(args: &Value, now: (f64, f64)) -> Result<(f64, f64), Fail> {
+    let side = |key: &str, (lo, hi): (i64, i64), was: f64| match args.get(key) {
+        None | Some(Value::Null) => Ok(was),
+        // Clients send numbers as text, or as floats, too.
+        Some(v) => match v
+            .as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            .map(|n: f64| n.round() as i64)
+        {
+            Some(n) if (lo..=hi).contains(&n) => Ok(n as f64),
+            _ => Err(format!(
+                "{key} must be a whole number of pixels from {lo} to {hi}."
+            )),
+        },
+    };
+    Ok((
+        side("width", (160, 1600), now.0)?,
+        side("height", (120, 1200), now.1)?,
+    ))
+}
+
 fn app_run_mode(args: &Value) -> Result<Option<String>, Fail> {
     match opt_str(args, "run") {
         None | Some("auto") => Ok(None),
@@ -1111,7 +1151,7 @@ async fn app_edit(
         args.get("old")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty()),
-        opt_str(args, "html"),
+        opt_str(args, "source").or(opt_str(args, "html")),
     ) {
         (Some(from), _) => {
             let to = args
@@ -1136,7 +1176,7 @@ async fn app_edit(
             // ponytail: checked here, not in the op, so a person's edit landing
             // between this check and the commit is overwritten; old/new is safe.
             let base = arg_i64(args, "base_rev").ok_or(
-                "base_rev is required with html: the revision item_read showed for this app.",
+                "base_rev is required with source: the revision item_read showed for this app.",
             )?;
             if base != item.revision {
                 return Err(stale_message(app, b, item, base).await?);
@@ -1146,7 +1186,7 @@ async fn app_edit(
         (None, None) => None,
     };
     if let Some(h) = &html {
-        crate::apps::check_html(h).map_err(|e| format!("{e}. Nothing was changed."))?;
+        crate::apps::check_source(h).map_err(|e| format!("{e}. Nothing was changed."))?;
     }
     let literals = match args.get("literals") {
         None | Some(Value::Null) => None,
@@ -1168,12 +1208,17 @@ async fn app_edit(
         Some(_) => Some(app_run_mode(args)?.unwrap_or_else(|| "auto".into())),
     };
     let title = opt_str(args, "title").map(String::from);
-    if html.is_none() && literals.is_none() && run.is_none() && title.is_none() {
+    let size = app_size(args, (item.width, item.height))?;
+    let resized = size != (item.width, item.height);
+    if html.is_none() && literals.is_none() && run.is_none() && title.is_none() && !resized {
         return Err(format!(
-            "Nothing to change: give {r} a title, its source (old and new, or html with base_rev), literals or run."
+            "Nothing to change: give {r} a title, its source (old and new, or source with base_rev), literals, run, width or height."
         ));
     }
     let mut said: Vec<String> = Vec::new();
+    if resized {
+        said.push(format!("sized it {:.0}×{:.0}", size.0, size.1));
+    }
     if title.as_deref().is_some_and(|t| *t != body.title) {
         said.push("retitled it".into());
     }
@@ -1194,15 +1239,33 @@ async fn app_edit(
     if said.is_empty() {
         return Ok(Out::text(format!("{r} already is that; nothing changed.")));
     }
-    let op = Op::AppSet {
-        item_id: Uuid::parse_str(&item.id).unwrap(),
+    let item_id = Uuid::parse_str(&item.id).unwrap();
+    let mut ops = vec![Op::AppSet {
+        item_id,
         title,
         html,
         literals,
         run,
         mcp_sha256: None,
-    };
-    let revision = commit(app, caller, b.id, vec![op]).await?;
+    }];
+    if resized {
+        ops.push(Op::ItemTransform {
+            item_id,
+            transform: Transform {
+                rotation: item.rotation,
+                ..transform(Rect {
+                    x: item.x,
+                    y: item.y,
+                    w: size.0,
+                    h: size.1,
+                })
+            },
+            crop: None,
+            text_scale: None,
+            settled: false,
+        });
+    }
+    let revision = commit(app, caller, b.id, ops).await?;
     let after = reload(app, b).await?;
     let state = after
         .item(&item.id)
@@ -1629,6 +1692,32 @@ pub async fn app_run(app: &AppState, caller: &Caller, args: &Value) -> Result<Ou
         return Err(format!("{r} is a {}; only an app runs.", item.kind));
     }
     let id = Uuid::parse_str(&item.id).unwrap();
+    // Apps it reads from that have yet to catch up run on their own (or not,
+    // when manual): wait for them, so this run reads their new outputs.
+    let started = std::time::Instant::now();
+    loop {
+        let pending = crate::apps::pending_upstream(&app.db, &b.id, &id)
+            .await
+            .map_err(db_fail)?;
+        // With nobody to run them, waiting would change nothing.
+        if pending.is_empty() || !app.rooms.can_run(&b.id, id) {
+            break;
+        }
+        let wait = crate::apps::UPSTREAM_WAIT_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if started.elapsed().as_millis() as u64 > wait {
+            let refs: Vec<String> = pending
+                .iter()
+                .filter_map(|p| b.item(p).map(|i| i.short_ref()))
+                .collect();
+            return Ok(Out::text(format!(
+                "waiting: {r} reads {}, which has not caught up with what it reads after {} s (it may be manual, or nobody has the board open). app_run it first, then {r}. Nothing changed.",
+                refs.join(", "),
+                wait / 1000
+            ))
+            .with(json!({ "status": "waiting", "upstream": refs })));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     let (stamps, fresh) = crate::apps::run_state(&app.db, &b.id, &id)
         .await
         .map_err(db_fail)?
@@ -1636,14 +1725,22 @@ pub async fn app_run(app: &AppState, caller: &Caller, args: &Value) -> Result<Ou
     let report = |b: &BoardData, head: String, status: &str| -> Out {
         let o = b.outputs.get(&item.id);
         let text = match o {
+            // A failed run has no values; and its own output moved the app's rev.
+            Some(o) if o.status == "error" => format!(
+                "{head} Output v{} · error: {}\n{}{r} is now at rev {}.",
+                o.version,
+                o.error.as_deref().unwrap_or_default(),
+                if crate::apps::is_lang(&crate::apps::AppBody::parse(item.body.as_deref()).html) {
+                    "app_guide has the whole language. "
+                } else {
+                    ""
+                },
+                b.item(&item.id).map_or(item.revision, |i| i.revision),
+            ),
             Some(o) => format!(
-                "{head} Output v{} · {}{}: {}",
+                "{head} Output v{} · {}: {}",
                 o.version,
                 o.status,
-                o.error
-                    .as_deref()
-                    .map(|e| format!(" ({e})"))
-                    .unwrap_or_default(),
                 crate::agent::read::output_values(o, 16)
             ),
             None => head,
@@ -1659,10 +1756,21 @@ pub async fn app_run(app: &AppState, caller: &Caller, args: &Value) -> Result<Ou
             "fresh",
         ));
     }
+    let apps_on = crate::auth::canvas_apps_on(&app.db, &caller.user.id).await;
     let needs_viewer = || {
-        Out::text(format!(
-            "needs_viewer: nobody has this board open with canvas apps on, so {r} cannot run. An app runs in a person's client: ask your person to open the board (Settings → Labs → Canvas apps on), then call app_run again. Nothing changed."
-        ))
+        Out::text(if !apps_on {
+            format!(
+                "needs_viewer: Canvas apps is off for your person, so {r} cannot run. Ask them to turn it on (Settings → Labs → Canvas apps) and have the board open, then call app_run again. Nothing changed."
+            )
+        } else if app.rooms.open(&b.id) {
+            format!(
+                "needs_viewer: the board is open, but {r} cannot run there: the page has not caught up with Canvas apps being on (a reload does it), or, for an HTML app, this server has no page sandbox. Nothing changed."
+            )
+        } else {
+            format!(
+                "needs_viewer: nobody has this board open, so {r} cannot run. An app runs in a person's client: ask your person to open the board, then call app_run again. Nothing changed."
+            )
+        })
         .with(json!({ "status": "needs_viewer" }))
     };
     // A tool-backed app runs on the server: it needs nobody's client.
@@ -1831,18 +1939,6 @@ fn fixed_bodies(b: &BoardData, except: &[&str]) -> Vec<Rect> {
     out
 }
 
-/// Items in reading order: top to bottom, then left to right.
-fn reading_order<'a>(items: &[&'a ItemRow]) -> Vec<&'a ItemRow> {
-    let mut v = items.to_vec();
-    v.sort_by(|a, b| {
-        let (ra, rb) = (Rect::of(a), Rect::of(b));
-        place::snap(ra.top())
-            .total_cmp(&place::snap(rb.top()))
-            .then(ra.left().total_cmp(&rb.left()))
-    });
-    v
-}
-
 /// Transforms that pack `items` into one block (design D6), placed by
 /// `near`/`below`/`right_of`/`in` when one is named, else where the items
 /// already start. Returns the operations, a description, and the group named
@@ -1859,7 +1955,9 @@ async fn packed(
         .and_then(Value::as_f64)
         .unwrap_or(place::GAP)
         .clamp(0.0, 480.0);
-    let ordered = reading_order(items);
+    // In the order the refs were given: where they stand now is often not
+    // the order meant, and an agent cannot see it.
+    let ordered = items;
     let sizes: Vec<(f64, f64)> = ordered.iter().map(|i| (i.width, i.height)).collect();
     let (offsets, (w, h)) = place::pack(&sizes, how, gap);
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();

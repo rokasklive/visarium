@@ -1,0 +1,8 @@
+openui 1
+$sales = null
+root = App([Heading("Sales by quarter"), BarChart(labels, bars), table], {totals: totals})
+labels = $sales.rows.Quarter
+cols = @Columns($sales.rows, "Quarter")
+bars = @Each(cols, "c", Series(c.name, c.values))
+table = Table([Col("Quarter", labels), @Each(cols, "c", Col(c.name, c.values))])
+totals = @Record(@Each(cols, "c", {name: c.name, total: @Sum(c.values)}), "name", "total")

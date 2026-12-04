@@ -187,7 +187,7 @@ function CanvasSection() {
   );
 }
 
-/** Experiments, off by default, on this device (app/labs.ts). */
+/** Experiments, off by default, kept on the account (app/labs.ts). */
 function LabsSection() {
   const [apps, setApps] = useCanvasApps();
   return (

@@ -367,9 +367,15 @@ pub fn place_linked(
         }
         total
     };
+    // An explicit side is kept, and the item stays alongside the target on it:
+    // level with it to the right, under it below. Links only slide it along.
     let kept = |c: &Rect| match side {
-        Side::Below => c.top() >= target.bottom(),
-        Side::RightOf => c.left() >= target.right(),
+        Side::Below => {
+            c.top() >= target.bottom() && c.left() < target.right() && c.right() > target.left()
+        }
+        Side::RightOf => {
+            c.left() >= target.right() && c.top() < target.bottom() && c.bottom() > target.top()
+        }
         _ => true,
     };
     candidates
@@ -598,6 +604,32 @@ mod tests {
         );
         let (from, to) = segment(&r, &connect);
         assert_eq!(from.1, to.1, "a straight link: {from:?} {to:?}");
+    }
+
+    #[test]
+    fn right_of_stays_level_whatever_the_link_prefers() {
+        let above = Rect {
+            x: 900.0,
+            y: -1500.0,
+            w: 480.0,
+            h: 360.0,
+        };
+        let end = LinkEnd {
+            anchor: above,
+            owner: above,
+        };
+        let r = place_linked(
+            D,
+            Side::RightOf,
+            (320.0, 120.0),
+            &scene(&[D, above], &[]),
+            &[end],
+        );
+        assert!(r.left() >= D.right(), "{r:?}");
+        assert!(
+            r.top() < D.bottom() && r.bottom() > D.top(),
+            "level with d: {r:?}"
+        );
     }
 
     #[test]

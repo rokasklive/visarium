@@ -45,6 +45,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # @openuidev/lang-core's install script reports installs; pnpm does not run it either.
+  DO_NOT_TRACK: "1"
   PUBLISH: ${{ inputs.tag != '' }}
   IMAGE: ghcr.io/${{ github.repository }}
 

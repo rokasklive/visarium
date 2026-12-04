@@ -335,10 +335,11 @@ export class BoardRealtime {
 
   /** Whoever holds this item, if it is not us. `undefined` means it is grabbable. */
   /** This client opened or closed an app's view (canvas/apps). */
-  mounted(itemId: ItemId, open: boolean): void {
-    if (open) this.#mounted.add(itemId);
-    else this.#mounted.delete(itemId);
-    this.#send({ t: open ? 'app.mounted' : 'app.unmounted', itemIds: [itemId] });
+  mounted(itemIds: readonly ItemId[], open: boolean): void {
+    for (const id of itemIds)
+      if (open) this.#mounted.add(id);
+      else this.#mounted.delete(id);
+    this.#send({ t: open ? 'app.mounted' : 'app.unmounted', itemIds });
   }
 
   /** This client can (or no longer can) run apps in hidden views. */

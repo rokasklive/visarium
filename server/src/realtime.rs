@@ -549,6 +549,11 @@ impl Rooms {
     }
 
     /// Whether anyone holds `app`'s run now.
+    /// Whether anyone has this board open, apps or not.
+    pub fn open(&self, board: &Uuid) -> bool {
+        self.with(board, |r| !r.actors.is_empty())
+    }
+
     pub fn running(&self, board: &Uuid, app: Uuid) -> bool {
         let now = now_ms();
         self.with(board, |r| {
@@ -589,7 +594,9 @@ impl Rooms {
         self.with(board, |r| r.end_run(app));
     }
 
-    /// `actor` opened (or closed) `app`'s view; the last to open is first to run it.
+    /// `actor` can (or can no longer) run `app` itself: it shows its view, or it
+    /// is a program, on a client that can run no others. The last to say so is
+    /// first to run it.
     pub fn mount(&self, board: &Uuid, app: Uuid, actor: Uuid, open: bool) {
         self.with(board, |r| {
             let list = r.mounts.entry(app).or_default();
@@ -1150,8 +1157,17 @@ impl Connection {
                 }
             }
             "app.mounted" | "app.unmounted" => {
+                let open = t == "app.mounted";
+                let mut runnable = false;
                 for app in item_ids(&frame, "itemIds")? {
-                    rooms.mount(&self.board, app, actor, t == "app.mounted");
+                    runnable |= open && !rooms.can_run(&self.board, app);
+                    rooms.mount(&self.board, app, actor, open);
+                }
+                // Apps nobody could run, now that a client can (one with no
+                // sandbox says so for a board's programs).
+                if runnable {
+                    let user = rooms.socket_user(&self.board, actor).unwrap_or_default();
+                    crate::apps::run_stale(&self.app, &self.board, &user);
                 }
             }
             "run.request" => {
@@ -1437,6 +1453,28 @@ mod tests {
         // Readiness belongs to someone connected.
         rooms.set_ready(&board, Uuid::new_v4(), true);
         assert!(!rooms.can_run(&board, app));
+    }
+
+    #[test]
+    fn a_client_with_no_sandbox_runs_a_boards_programs_and_nothing_else() {
+        let rooms = Rooms::default();
+        let (board, program, page, ada) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        join(&rooms, &board, ada);
+        // Not ready: it has no hidden views. It can run the program all the same.
+        rooms.mount(&board, program, ada, true);
+        assert!(rooms.can_run(&board, program) && !rooms.can_run(&board, page));
+        let run =
+            |app, who| rooms.request_run_at(&board, app, who, serde_json::Map::new(), now_ms());
+        assert_eq!(run(program, None), RunGrant::Leased(ada));
+        assert_eq!(run(page, None), RunGrant::NoViewer);
+        assert_eq!(run(page, Some(ada)), RunGrant::NoViewer);
+        rooms.leave(&board, ada);
+        assert!(!rooms.can_run(&board, program));
     }
 
     #[test]

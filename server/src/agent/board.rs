@@ -213,7 +213,16 @@ impl BoardData {
                     .filter(|i| i.kind == "app")
                     .map(|i| (i.id.as_str(), i.body.as_deref())),
             );
-            crate::apps::status(&apps, &revs, &own, &feeds, &outputs)
+            let mut states = crate::apps::status(&apps, &revs, &own, &feeds, &outputs);
+            crate::apps::wait_for_inputs(
+                &mut states,
+                items
+                    .iter()
+                    .filter(|i| i.kind == "app")
+                    .map(|i| (i.id.as_str(), i.body.as_deref())),
+                &links,
+            );
+            states
         };
         Ok(BoardData {
             id: board.id,
