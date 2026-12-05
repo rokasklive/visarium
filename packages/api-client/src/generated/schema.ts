@@ -146,6 +146,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/boards/{id}/tidy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A tidy plan for some items, or the whole board; changes nothing (canvas/tidy) */
+        post: operations["tidyPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/boards/{id}/items/{item}/views/{view}": {
         parameters: {
             query?: never;
@@ -551,6 +568,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** How readable a layout is: lower is better on every count (canvas/tidy). */
+        LayoutScore: {
+            overlaps: number;
+            throughItems: number;
+            crossings: number;
+            medianLink: number;
+        };
         AssetIds: {
             assetIds: string[];
         };
@@ -1851,6 +1875,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    tidyPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    itemIds?: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description The moves, the notes docked beside their hosts, and the layout score before and after */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        moves: {
+                            itemId: string;
+                            transform: { x: number; y: number; width: number; height: number; rotation: number };
+                        }[];
+                        docked: string[][];
+                        before: components["schemas"]["LayoutScore"];
+                        after: components["schemas"]["LayoutScore"];
+                    };
+                };
             };
         };
     };

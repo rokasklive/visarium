@@ -754,11 +754,20 @@ fn layout_section(b: &BoardData) -> String {
             ));
         }
     }
+    // The same measure tidy reports, so before and after compare.
+    let s = crate::tidy::score(&b.items, &b.links, &Default::default());
+    let score = format!(
+        "Score: {} overlaps, {} links through items, {} link crossings, median link {}px.",
+        s.overlaps,
+        s.through_items,
+        s.crossings,
+        s.median_link.round()
+    );
     if problems.is_empty() {
-        return "\nLayout: no overlaps or crossings.\n".into();
+        return format!("\nLayout: no overlaps or crossings. {score}\n");
     }
     problems.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut out = String::from("\n## Layout\n");
+    let mut out = format!("\n## Layout\n{score} tidy rearranges a frame or a set of items.\n");
     for (_, p) in problems.iter().take(LAYOUT_LINES) {
         out.push_str(&format!("- {p}\n"));
     }

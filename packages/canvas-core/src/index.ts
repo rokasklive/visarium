@@ -22,4 +22,5 @@ export * from './protocol';
 export * from './routes';
 export * from './selection';
 export * from './spatial-index';
+export * from './text-fit';
 export * from './viewport';

@@ -466,7 +466,7 @@ async fn the_protocol_is_stateless_json_rpc() {
     assert!(text.starts_with("# Offline sync"), "{text}");
 
     let tools = w.rpc("tools/list", json!({})).await;
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 23);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 24);
     assert!(tools["ttlMs"].as_u64().unwrap() > 0);
     for t in tools["tools"].as_array().unwrap() {
         assert!(
@@ -1333,6 +1333,36 @@ async fn an_agents_items_collide_until_fixed_in_place() {
         !n6.collides && (n6.x, n6.y) == (x, y),
         "fixed, and not moved"
     );
+}
+
+#[tokio::test]
+async fn tidy_docks_notes_beside_what_they_describe_and_reports_the_score() {
+    let w = world().await;
+    // Three notes about c1, made far from it and from each other.
+    for (i, at) in ["n1", "n2", "n3"].iter().enumerate() {
+        w.ok("item_create", json!({ "board": "Offline sync", "kind": "note", "source": format!("About the plan, {i}."), "below": at })).await;
+    }
+    for n in ["n6", "n7", "n8"] {
+        w.ok("link", json!({ "board": "Offline sync", "from": n, "to": "c1", "type": "describes" })).await;
+    }
+    let refs = ["c1", "n6", "n7", "n8"];
+    let dry = w.ok("tidy", json!({ "board": "Offline sync", "refs": refs, "dry_run": true })).await;
+    assert!(dry.starts_with("Would tidy 4 items"), "{dry}");
+    let before = w.data().await;
+    let n6 = before.resolve_item("n6").unwrap();
+    let text = w.ok("tidy", json!({ "board": "Offline sync", "refs": refs })).await;
+    assert!(text.starts_with("Tidied 4 items"), "{text}");
+    assert!(text.contains("Docked n6, n7, n8 beside c1"), "{text}");
+    assert!(text.contains("median link"), "{text}");
+    let b = w.data().await;
+    let c1 = visarium::agent::place::Rect::of(b.resolve_item("c1").unwrap());
+    for r in ["n6", "n7", "n8"] {
+        let n = visarium::agent::place::Rect::of(b.resolve_item(r).unwrap());
+        assert!(visarium::agent::place::gap_between(&n, &c1) <= 48.0, "{r} beside c1: {n:?} {c1:?}");
+    }
+    assert_ne!((n6.x, n6.y), (b.resolve_item("n6").unwrap().x, b.resolve_item("n6").unwrap().y));
+    let read = w.ok("board_read", json!({ "board": "Offline sync" })).await;
+    assert!(read.contains("Score: "), "{read}");
 }
 
 #[tokio::test]

@@ -22,6 +22,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ['Mod', 'F'], label: 'Search', handles: "key.toLowerCase() === 'f'" },
   { keys: ['Space', 'drag'], label: 'Pan', handles: 'spaceHeld.current = true' },
   { keys: ['F'], label: 'Frame selection or board', handles: 'frameView()' },
+  { keys: ['Shift', 'T'], label: 'Tidy selection or board', handles: 'void tidy()' },
   { keys: ['P'], label: 'Pause GIFs', handles: "key.toLowerCase() === 'p'" },
   { keys: ['L'], label: 'Links on focus', handles: "key.toLowerCase() === 'l'" },
   { keys: ['Mod', 'Z'], label: 'Undo', needsEdit: true, handles: "key.toLowerCase() === 'z'" },

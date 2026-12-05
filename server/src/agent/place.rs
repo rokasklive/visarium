@@ -88,11 +88,14 @@ pub fn anchor_box(i: &ItemRow, element: Option<&str>) -> Rect {
     let n: Vec<f64> = r.iter().filter_map(|x| x.as_f64()).collect();
     let [x, y, w, h] = n[..] else { return whole };
     let k = i.width / width;
+    // A passage below a folded card's fold is reached at the fold, as drawn.
+    let top = (y * k).min(i.height - 12.0).max(0.0);
+    let tall = (h * k).min(i.height - top).max(0.0);
     Rect {
         x: whole.left() + (x + w / 2.0) * k,
-        y: whole.top() + (y + h / 2.0) * k,
+        y: whole.top() + top + tall / 2.0,
         w: w * k,
-        h: h * k,
+        h: tall,
     }
 }
 
@@ -106,19 +109,38 @@ pub enum Side {
     In,
 }
 
+/// The widths a new text card may start at, and how tall it may be for its
+/// width (canvas/text-fit). Kept equal to canvas-core's `text-fit.ts`.
+pub const FIT_WIDTHS: [f64; 5] = [320.0, 400.0, 480.0, 560.0, 640.0];
+pub const FIT_RATIO: f64 = 1.25;
+/// A text card drawn taller than this is folded there (canvas-core
+/// `FOLD_HEIGHT`): the height stored, so the height placed.
+pub const FOLD_HEIGHT: f64 = 800.0;
+
 /// A new item's size before any client has laid it out: a guess the first
-/// client to render it corrects (its height, with an ordinary transform).
+/// client to render it corrects (its height, with an ordinary transform). A
+/// note starts at the narrowest width it is not too tall for, as a person's
+/// does.
 pub fn estimate(kind: &str, source: &str, tasks: usize) -> (f64, f64) {
     match kind {
         "note" => {
-            let lines: usize = source
-                .lines()
-                .map(|l| l.chars().count().div_ceil(40).max(1))
-                .sum::<usize>()
-                .max(1);
-            (320.0, (40.0 + lines as f64 * 22.0).clamp(80.0, 1200.0))
+            // About 40 characters a line at 320 wide, 22 high.
+            let tall = |w: f64| {
+                let per_line = (40.0 * w / 320.0) as usize;
+                let lines: usize = source
+                    .lines()
+                    .map(|l| l.chars().count().div_ceil(per_line).max(1))
+                    .sum::<usize>()
+                    .max(1);
+                40.0 + lines as f64 * 22.0
+            };
+            let w = FIT_WIDTHS
+                .into_iter()
+                .find(|w| tall(*w) <= FIT_RATIO * w)
+                .unwrap_or(FIT_WIDTHS[FIT_WIDTHS.len() - 1]);
+            (w, tall(w).clamp(80.0, FOLD_HEIGHT))
         }
-        "checklist" => (320.0, (56.0 + tasks as f64 * 28.0).clamp(80.0, 1600.0)),
+        "checklist" => (320.0, (56.0 + tasks as f64 * 28.0).clamp(80.0, FOLD_HEIGHT)),
         _ => (480.0, 360.0),
     }
 }
@@ -1209,6 +1231,17 @@ mod tests {
             h: 100.0,
         };
         assert_eq!(segment(&note, &far), ((500.0, -140.0), (950.0, 950.0)));
+    }
+
+    #[test]
+    fn a_long_note_starts_wide_and_a_short_one_narrow() {
+        assert_eq!(estimate("note", "A short note.", 0).0, 320.0);
+        // 3,000 characters in one paragraph: 75 lines at 320 (1,690 tall), 38 at 640.
+        let (w, h) = estimate("note", &"word ".repeat(600), 0);
+        assert_eq!(w, 640.0);
+        assert_eq!(h, FOLD_HEIGHT, "38 lines at 640 is 876: folded");
+        // 1,000 characters: 590 tall at 320, 480 at 400, which fits.
+        assert_eq!(estimate("note", &"word ".repeat(200), 0).0, 400.0);
     }
 
     #[test]

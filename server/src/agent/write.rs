@@ -50,6 +50,7 @@ pub async fn run(
         "link" => Step::Done(link(app, caller, args).await?),
         "unlink" => Step::Done(unlink(app, caller, args).await?),
         "arrange" => Step::Done(arrange(app, caller, args).await?),
+        "tidy" => Step::Done(tidy(app, caller, args).await?),
         _ => Step::Done(group_create(app, caller, args).await?),
     };
     // A question is not an answer: only what was finally done is kept, so
@@ -2281,6 +2282,125 @@ async fn arrange(app: &AppState, caller: &Caller, args: &Value) -> Result<Out, F
     Ok(Out::text(format!("{text} Board at rev {revision}."))
         .with(json!({ "boardRevision": revision }))
         .touch(b.id, items.first().map(|i| i.id.clone()), "editing"))
+}
+
+/// A score's change in words: "overlaps 3 → 0, … median link 900 → 420px".
+pub fn score_change(a: &crate::tidy::Score, b: &crate::tidy::Score) -> String {
+    format!(
+        "overlaps {} → {}, links through items {} → {}, link crossings {} → {}, median link {} → {}px",
+        a.overlaps,
+        b.overlaps,
+        a.through_items,
+        b.through_items,
+        a.crossings,
+        b.crossings,
+        a.median_link.round(),
+        b.median_link.round()
+    )
+}
+
+/// Rearranges a set of items in one step (canvas/tidy): notes dock beside
+/// what they describe, frames pack, nothing overlaps, nothing outside the set
+/// moves. The set: `refs`, or the members of `in`, or every item on the board
+/// that has collision on (what the board may move: an agent's own, and what
+/// people chose to let move).
+async fn tidy(app: &AppState, caller: &Caller, args: &Value) -> Result<Out, Fail> {
+    let board = find_board(&app.db, arg_str(args, "board")?).await?;
+    let b = BoardData::load(&app.db, &board).await?;
+    let refs: Vec<&str> = args
+        .get("refs")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let (scope, what): (std::collections::HashSet<String>, String) = if !refs.is_empty() {
+        let items: Vec<&ItemRow> = refs
+            .iter()
+            .map(|r| b.resolve_item(r))
+            .collect::<Result<_, _>>()?;
+        (
+            items.iter().map(|i| i.id.clone()).collect(),
+            format!("{} items", items.len()),
+        )
+    } else if let Some(g) = opt_str(args, "in") {
+        let g = b.resolve_group(g)?;
+        (
+            b.items
+                .iter()
+                .filter(|i| i.group_id.as_deref() == Some(g.id.as_str()))
+                .map(|i| i.id.clone())
+                .collect(),
+            format!("{}'s members", g.short_ref()),
+        )
+    } else {
+        (
+            b.items
+                .iter()
+                .filter(|i| b.collides(i))
+                .map(|i| i.id.clone())
+                .collect(),
+            "every item with collision on".into(),
+        )
+    };
+    if scope.len() < 2 {
+        return Err(format!(
+            "Nothing to tidy: {what} is fewer than two items. Name them with refs, or a frame with in."
+        ));
+    }
+    let plan = crate::tidy::tidy(&b.items, &b.links, &scope);
+    let refs_of = |id: &str| b.item(id).map(|i| i.short_ref()).unwrap_or_default();
+    let mut said = format!(
+        "{} {} ({} moved): {}.",
+        if args.get("dry_run").and_then(Value::as_bool) == Some(true) {
+            "Would tidy"
+        } else {
+            "Tidied"
+        },
+        what,
+        plan.moves.len(),
+        score_change(&plan.before, &plan.after)
+    );
+    if !plan.docked.is_empty() {
+        let mut hosts: Vec<(String, Vec<String>)> = vec![];
+        for (s, h) in &plan.docked {
+            match hosts.iter_mut().find(|x| x.0 == *h) {
+                Some(x) => x.1.push(refs_of(s)),
+                None => hosts.push((h.clone(), vec![refs_of(s)])),
+            }
+        }
+        let parts: Vec<String> = hosts
+            .iter()
+            .map(|(h, s)| format!("{} beside {}", s.join(", "), refs_of(h)))
+            .collect();
+        said.push_str(&format!(" Docked {}.", parts.join("; ")));
+    }
+    if args.get("dry_run").and_then(Value::as_bool) == Some(true) || plan.moves.is_empty() {
+        if plan.moves.is_empty() {
+            said.push_str(" Nothing needed to move.");
+        }
+        return Ok(Out::text(said).touch(b.id, None, "reading"));
+    }
+    let ops: Vec<Op> = plan
+        .moves
+        .iter()
+        .filter_map(|(id, r)| {
+            let i = b.item(id)?;
+            Some(Op::ItemTransform {
+                item_id: Uuid::parse_str(id).ok()?,
+                transform: Transform {
+                    rotation: i.rotation,
+                    ..transform(*r)
+                },
+                crop: None,
+                text_scale: None,
+                settled: false,
+            })
+        })
+        .collect();
+    let (revision, pushed) = commit_pushing(app, caller, b.id, ops).await?;
+    said.push_str(&moved_aside(&b, &pushed));
+    Ok(Out::text(format!("{said} Board at rev {revision}."))
+        .with(json!({ "boardRevision": revision }))
+        .touch(b.id, None, "editing"))
 }
 
 async fn item_delete(

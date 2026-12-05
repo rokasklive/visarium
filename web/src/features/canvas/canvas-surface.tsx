@@ -99,7 +99,7 @@ import {
   Transformer,
 } from 'react-konva';
 import { assetsById } from '~/api/assets';
-import { loadSnapshotInto, reportElements } from '~/api/boards';
+import { loadSnapshotInto, reportElements, tidyPlan } from '~/api/boards';
 import { type SessionState, sessionKey } from '~/api/session';
 import { loadSharedSnapshotInto } from '~/api/sharing';
 import { useCanvasApps } from '~/app/labs';
@@ -162,7 +162,15 @@ import {
 } from './objects/links';
 import { loadMarkdown, loaded as objectRenderersLoaded } from './objects/loaders';
 import { AddMcpApp } from './objects/mcp-add';
-import { drawnHeight, isObject, layoutKey, ObjectLayouts, type ObjectView } from './objects/store';
+import {
+  drawnHeight,
+  fullHeight,
+  isFolded,
+  isObject,
+  layoutKey,
+  ObjectLayouts,
+  type ObjectView,
+} from './objects/store';
 import { useObjectEditing } from './objects/use-editing';
 import {
   AgentFocusLabels,
@@ -1506,6 +1514,32 @@ export function CanvasSurface({
     fitBounds(target);
   }, [doc, fitBounds]);
 
+  /**
+   * Tidy (canvas/tidy): the server plans, from the board as it has it, so
+   * local edits are flushed first; the moves land as one commit, one undo.
+   */
+  const tidy = useCallback(async () => {
+    if (readOnly || !boardId) return;
+    await syncRef.current?.settled();
+    const selected = selectionRef.current;
+    const plan = await tidyPlan(boardId, selected.size > 1 ? [...selected] : []);
+    if (plan.moves.length > 0) {
+      commit(
+        ...plan.moves.map((m) => ({
+          type: 'item.transform' as const,
+          itemId: asItemId(m.itemId),
+          transform: m.transform,
+        })),
+      );
+    }
+    const { before: b, after: a } = plan;
+    setInterchangeNotice(
+      plan.moves.length === 0
+        ? 'Already tidy: nothing needed to move.'
+        : `Tidied ${plan.moves.length} items: overlaps ${b.overlaps} → ${a.overlaps}, links through items ${b.throughItems} → ${a.throughItems}, crossings ${b.crossings} → ${a.crossings}${plan.docked.length ? `, ${plan.docked.length} notes docked` : ''}. Undo puts them back.`,
+    );
+  }, [boardId, commit, readOnly, setInterchangeNotice]);
+
   /** Fit one search target the way framing fits a selection (canvas/quick-search). */
   const fitTarget = useCallback(
     (target: SearchTarget) => {
@@ -1660,6 +1694,11 @@ export function CanvasSurface({
         frameView();
         return;
       }
+      if (!mod && !event.altKey && event.shiftKey && event.key.toLowerCase() === 't' && !readOnly) {
+        event.preventDefault();
+        void tidy();
+        return;
+      }
       if (!mod && !event.altKey && event.key.toLowerCase() === 'p') {
         event.preventDefault();
         setGifsPaused((paused) => !paused);
@@ -1808,6 +1847,7 @@ export function CanvasSurface({
     history,
     readOnly,
     selectAll,
+    tidy,
     selection,
     setCropItemId,
     setInterchangeNotice,
@@ -3106,7 +3146,7 @@ export function CanvasSurface({
           </Layer>
 
           <Layer ref={itemsLayer}>
-            {nodes.map((item) => {
+            {openLast(nodes, selection, objects).map((item) => {
               const bitmap = gifs.canvasFor(item) ?? bitmaps.bitmapFor(item);
               const node = (
                 <ItemNode
@@ -3342,6 +3382,7 @@ export function CanvasSurface({
             linksOnFocus={linksOnFocus}
             onLinksOnFocus={setLinksOnFocus}
             onFrame={frameView}
+            onTidy={readOnly ? undefined : () => void tidy()}
             onChecklist={() =>
               objectEditing.newChecklist(
                 screenToWorld(camera, size, { x: size.width / 2, y: size.height / 3 }),
@@ -3626,6 +3667,78 @@ export function gridBackground(
   };
 }
 
+/** Selected folded cards last, so they open over whatever lies below them. */
+function openLast(
+  nodes: readonly CanvasItem[],
+  selection: ReadonlySet<ItemId>,
+  objects: ObjectLayouts,
+): readonly CanvasItem[] {
+  const opens = (item: CanvasItem) => {
+    if (!selection.has(item.id) || !isObject(item)) return false;
+    const view = objects.view(item);
+    return view !== undefined && isFolded(item, view.layout);
+  };
+  if (!nodes.some(opens)) return nodes;
+  return [...nodes.filter((i) => !opens(i)), ...nodes.filter(opens)];
+}
+
+/** A colour at zero alpha, so a fade into it does not pass through grey. */
+function clear(colour: string): string {
+  if (/^#[0-9a-f]{6}$/i.test(colour)) return `${colour}00`;
+  const fn = /^(\w+)\(([^/)]*)\)$/.exec(colour);
+  return fn ? `${fn[1]}(${fn[2]} / 0)` : 'transparent';
+}
+
+/**
+ * The foot of a folded card: its text fades into the ground, with a quiet
+ * "Select to read all" so the fold reads as more to come, not cut off.
+ */
+function FoldMark({
+  form,
+  height,
+  width,
+  zoom,
+}: {
+  form: { x: number; y: number; rotation: number; offsetX: number; offsetY: number };
+  height: number;
+  width: number;
+  zoom: number;
+}) {
+  const theme = canvasTheme();
+  const fade = Math.min(160, height / 3);
+  const text = 11 / zoom;
+  const place = {
+    x: form.x,
+    y: form.y,
+    rotation: form.rotation,
+    offsetX: form.offsetX,
+    listening: false,
+    perfectDrawEnabled: false,
+  };
+  return (
+    <>
+      <KonvaRect
+        {...place}
+        offsetY={form.offsetY - (height - fade)}
+        width={width}
+        height={fade}
+        fillLinearGradientStartPoint={{ x: 0, y: 0 }}
+        fillLinearGradientEndPoint={{ x: 0, y: fade }}
+        fillLinearGradientColorStops={[0, clear(theme.ground), 1, theme.ground]}
+      />
+      <KonvaText
+        {...place}
+        offsetY={form.offsetY - (height - text * 1.6)}
+        width={width}
+        align="center"
+        text="Select to read all ▾"
+        fontSize={text}
+        fill={theme.label}
+      />
+    </>
+  );
+}
+
 function ItemNode({
   item,
   lod,
@@ -3673,7 +3786,15 @@ function ItemNode({
   // offset keeps the stored half-height, so a different drawn height grows or
   // shrinks downward from the same top, rotation included. Until the author's
   // height lands, every client draws the height it derives itself.
-  const derived = view ? drawnHeight(item, view.layout) : undefined;
+  // A folded card (canvas/text-fit) shows its top part at rest and opens out
+  // to its whole height while selected, drawn over its neighbours.
+  const folded = view !== undefined && isFolded(item, view.layout);
+  const open = folded && selected;
+  const derived = view
+    ? open
+      ? fullHeight(item, view.layout)
+      : drawnHeight(item, view.layout)
+    : undefined;
   const form = derived === undefined ? attrs.form : { ...attrs.form, height: derived };
   const outlineAttrs =
     derived === undefined || !attrs.outline ? attrs.outline : { ...attrs.outline, height: derived };
@@ -3725,13 +3846,41 @@ function ItemNode({
     const mark = 6 / zoom;
     return (
       <>
+        {open ? (
+          // Opened over its neighbours: a ground behind it, or their text shows through.
+          <KonvaRect
+            {...form}
+            fill={theme.ground}
+            shadowColor={theme.itemEdge}
+            shadowOpacity={0.6}
+            shadowBlur={16 / zoom}
+            listening={false}
+            perfectDrawEnabled={false}
+          />
+        ) : null}
         {bitmap && IMAGE_LODS.has(lod) ? (
-          <KonvaImage {...shared} image={bitmap} />
+          <KonvaImage
+            {...shared}
+            image={bitmap}
+            {...(folded && !open && view && derived !== undefined
+              ? {
+                  crop: {
+                    x: 0,
+                    y: 0,
+                    width: bitmap.width,
+                    height: (bitmap.height * derived) / fullHeight(item, view.layout),
+                  },
+                }
+              : {})}
+          />
         ) : (
           // Not yet drawn, or too small to be worth drawing: still something to
           // select and drag, and nothing painted (objects have no background).
           <KonvaRect {...shared} fill="transparent" />
         )}
+        {folded && !open && derived !== undefined ? (
+          <FoldMark form={form} height={derived} width={item.transform.width} zoom={zoom} />
+        ) : null}
         {view?.stale ? (
           // The source no longer parses and this is its last good drawing: a
           // small dim mark in the corner, not an alarm.

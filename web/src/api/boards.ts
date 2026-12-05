@@ -162,6 +162,19 @@ export async function reportElements(
   });
 }
 
+export type TidyPlan =
+  paths['/api/boards/{id}/tidy']['post']['responses'][200]['content']['application/json'];
+
+/** A tidy plan from the server (canvas/tidy); changes nothing until the caller commits its moves. */
+export async function tidyPlan(boardId: string, itemIds: readonly string[]): Promise<TidyPlan> {
+  const { data, response } = await api.POST('/api/boards/{id}/tidy', {
+    params: { path: { id: boardId } },
+    body: { itemIds: [...itemIds] },
+  });
+  if (!data) throw new Error(`could not tidy: ${response.status}`);
+  return data;
+}
+
 export async function loadSnapshotInto(doc: CanvasDocument, boardId: string): Promise<void> {
   const { data, response } = await api.GET('/api/boards/{id}/snapshot', {
     params: { path: { id: boardId } },

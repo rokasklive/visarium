@@ -239,12 +239,15 @@ export function anchorBox(
     if (!ink) return { box: boundsOf(t, whole), broken: false };
     const k = t.width / view.layout.width;
     return {
-      box: boundsOf(t, {
-        x: ink.x * k,
-        y: ink.y * k,
-        width: ink.width * k,
-        height: ink.height * k,
-      }),
+      box: boundsOf(
+        t,
+        folded(height, {
+          x: ink.x * k,
+          y: ink.y * k,
+          width: ink.width * k,
+          height: ink.height * k,
+        }),
+      ),
       broken: false,
     };
   }
@@ -256,10 +259,21 @@ export function anchorBox(
   }
   const k = t.width / view.layout.width;
   return {
-    box: boundsOf(t, { x: r.x * k, y: r.y * k, width: r.width * k, height: r.height * k }),
+    box: boundsOf(
+      t,
+      folded(height, { x: r.x * k, y: r.y * k, width: r.width * k, height: r.height * k }),
+    ),
     broken: false,
   };
 }
+
+/** Clamped to a folded card: a passage below the fold is reached at the fold. */
+function folded(height: number, r: LocalRect): LocalRect {
+  const y = Math.min(r.y, height - FOLD_EDGE);
+  return { ...r, y, height: Math.max(0, Math.min(r.height, height - y)) };
+}
+/** How deep into the fold a link to a hidden passage lands. */
+const FOLD_EDGE = 12;
 
 function boundsOf(t: Transform, r: LocalRect): Rect {
   const corners = [

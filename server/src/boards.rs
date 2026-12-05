@@ -28,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/boards/{id}/snapshot", get(snapshot))
         .route("/boards/{id}/operations", post(operations))
         .route("/boards/{id}/items/{item}/elements", put(element_boxes))
+        .route("/boards/{id}/tidy", post(tidy))
         .route(
             "/boards/{id}/items/{item}/views/{view}",
             get(crate::views::get_view),
@@ -37,6 +38,55 @@ pub fn routes() -> Router<AppState> {
             "/boards/{id}/items/{item}/inputs",
             get(crate::apps::get_inputs),
         )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TidyRequest {
+    #[serde(default)]
+    item_ids: Vec<String>,
+}
+
+/// A tidy plan for these items, or the whole board (canvas/tidy). A person's
+/// whole board is every item; collision is about who gets pushed, not this.
+/// Read-only: the browser applies the moves itself, as one undo step.
+async fn tidy(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<TidyRequest>,
+) -> ApiResult<axum::Json<serde_json::Value>> {
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM canvas WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_optional(&app.db)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::not_found(format!("no board {id}")));
+    }
+    let b = crate::agent::board::BoardData::load(
+        &app.db,
+        &crate::agent::board::Board {
+            id,
+            title: String::new(),
+        },
+    )
+    .await
+    .map_err(ApiError::internal)?;
+    let scope: std::collections::HashSet<String> = if req.item_ids.is_empty() {
+        b.items.iter().map(|i| i.id.clone()).collect()
+    } else {
+        req.item_ids.into_iter().filter(|i| b.item(i).is_some()).collect()
+    };
+    let plan = crate::tidy::tidy(&b.items, &b.links, &scope);
+    let moves: Vec<_> = plan
+        .moves
+        .iter()
+        .filter_map(|(item, r)| {
+            let rotation = b.item(item)?.rotation;
+            Some(json!({ "itemId": item, "transform": { "x": r.x, "y": r.y, "width": r.w, "height": r.h, "rotation": rotation } }))
+        })
+        .collect();
+    let docked: Vec<_> = plan.docked.iter().map(|(s, h)| json!([s, h])).collect();
+    Ok(axum::Json(json!({ "moves": moves, "docked": docked, "before": plan.before, "after": plan.after })))
 }
 
 /// Where a browser drew a diagram's named elements, in the layout's own units

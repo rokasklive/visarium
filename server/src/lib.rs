@@ -26,6 +26,7 @@ pub mod realtime;
 pub mod sharing;
 pub mod storage;
 pub mod telemetry;
+pub mod tidy;
 pub mod views;
 pub mod vision;
 

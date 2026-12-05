@@ -683,7 +683,7 @@ async fn run_tool(app: &AppState, caller: &Caller, params: &Value) -> Value {
         "item_views" => read::item_views(app, &args).await,
         "app_guide" => Ok(Out::text(app_guide())),
         "item_create" | "app_create" | "app_run" | "item_edit" | "tasks" | "link" | "unlink"
-        | "arrange" | "group_create" | "item_delete" => {
+        | "arrange" | "tidy" | "group_create" | "item_delete" => {
             match write::run(app, caller, name, params).await {
                 Ok(boards::Step::Ask(result)) => return result,
                 Ok(boards::Step::Done(out)) => Ok(out),
@@ -731,7 +731,7 @@ fn answer(app: &AppState, caller: &Caller, outcome: Result<Out, String>) -> Valu
 
 // --- what the agent is told ----------------------------------------------------------
 
-const TOOL_NAMES: [&str; 19] = [
+const TOOL_NAMES: [&str; 20] = [
     "desk",
     "board_read",
     "item_read",
@@ -749,6 +749,7 @@ const TOOL_NAMES: [&str; 19] = [
     "link",
     "unlink",
     "arrange",
+    "tidy",
     "group_create",
     "item_delete",
 ];
@@ -763,7 +764,7 @@ Links have a type and a direction. A link from A to B of type `describes` means 
 
 Decisions and questions: a note whose source has a `Status:` line just under its title, or `status:` in frontmatter, is a decision (proposed, accepted, rejected, deprecated, superseded) or a question (open, answered). Reads show it as [decision · accepted]. Agents propose; your person decides: write a new decision as proposed and leave a question open. Changing or deleting an accepted decision, or settling any status, needs your person's confirmation.
 
-Writing: say where, never coordinates — item_create(near: \"d1\") or (in: \"g2\"), and the server places it. Edit source with item_edit, passing the base_rev you read; it refuses a stale edit. Every write tells you what it changed, including links it broke. Pass request_id on writes so a retry after a timeout does not apply twice. Your changes are credited to you and your person, and everyone on the board sees them as they land.
+Writing: say where, never coordinates — item_create(near: \"d1\") or (in: \"g2\"), and the server places it; tidy rearranges several at once. Edit source with item_edit, passing the base_rev you read; it refuses a stale edit. Every write tells you what it changed, including links it broke. Pass request_id on writes so a retry after a timeout does not apply twice. Your changes are credited to you and your person, and everyone on the board sees them as they land.
 
 Apps (when your person's board uses them): an app (ref a1) is a short program, or an HTML document, that runs on the board with no network; app_guide has the language, read it before writing one. It reads only what feeds it — link(type: \"feeds\") from an item, with the view it reads and optionally one field path and an input name — plus its own literals, and publishes outputs that other apps can read; link an app to a checklist with `updates` to let its runs set tasks. Apps run automatically about a second after what they read changes, unless set to manual; app_run runs one now. item_read shows an app's inventory (inputs, outputs, who ran it) and, with source: true, its source as data. Edit an app with item_edit: title, source (old and new), literals, run.
 
@@ -954,6 +955,16 @@ fn tools() -> Value {
         { "name": "arrange", "title": "Move items",
           "description": "Moves items next to (near, below, right_of) or into (in) something else, without coordinates; lines them up as a row, column or grid (layout); turns their collision on or off; or takes them out of their group. Also sets the board's centerpiece, what people open it on. Items with links are placed to keep those links short. The result says where each went, how long its links are and what they cross, and what was moved aside.",
           "inputSchema": arrange, "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
+        { "name": "tidy", "title": "Tidy items",
+          "description": "Rearranges a set of items in one step, for a readable board: a short note that describes or comments on something in the set docks beside the element it names (up to four per item, within its frame), a checklist that implements something sits below it, frames stay packed together, links pull related things close, nothing overlaps, and nothing outside the set moves. The set: refs, or a frame's members (in), or with neither every item that has collision on. The result gives the layout's score before and after (overlaps, links through items, crossings, median link length). dry_run: true reports the score without moving anything.",
+          "inputSchema": { "type": "object", "properties": {
+              "board": board,
+              "refs": { "type": "array", "items": { "type": "string" }, "description": "Items to tidy, e.g. [\"d1\", \"n3\", \"n4\"]." },
+              "in": r("Instead of refs: a frame or group (g ref) whose members to tidy."),
+              "dry_run": { "type": "boolean", "description": "Only say what tidying would change." },
+              "request_id": request_id },
+            "required": ["board"] },
+          "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
         { "name": "group_create", "title": "Group or frame items",
           "description": "Puts items into a new group, framed and titled if you like, packed together in the order refs gives them (a grid by default, or layout: row or column). The group then moves as one; anything it now covers is moved aside. Returns the group's ref.",
           "inputSchema": group_create, "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
@@ -1029,6 +1040,8 @@ fn guide() -> String {
 - arrange {{ \"board\": \"Offline sync\", \"refs\": [\"i1\", \"i2\", \"i3\", \"i4\"], \"layout\": \"grid\", \"columns\": 2, \"below\": \"n1\" }}\n\
 - arrange {{ \"board\": \"Offline sync\", \"refs\": [\"n3\"], \"collides\": false }}\n\
 - arrange {{ \"board\": \"Offline sync\", \"centerpiece\": \"g1\" }}\n\
+- tidy {{ \"board\": \"Offline sync\", \"in\": \"g2\" }}\n\
+- tidy {{ \"board\": \"Offline sync\", \"dry_run\": true }}\n\
 - group_create {{ \"board\": \"Offline sync\", \"refs\": [\"i1\", \"i2\", \"n4\"], \"title\": \"Moodboard\" }}\n\
 - item_delete {{ \"board\": \"Offline sync\", \"ref\": \"n5\" }}\n\
 - board_create {{ \"title\": \"Offline sync, v2\", \"request_id\": \"board-v2-1\" }}\n\
@@ -1045,6 +1058,7 @@ Board management tools are listed only with the *Manage boards* grant (Settings 
 - Put notes beside what they explain and link them; put plans in checklists, not notes.\n\
 - Create an item with its link in one call: the server places it to keep the link short.\n\
 - Your items have collision on: when something grows into them or lands on them, the board moves them aside, and the result says so. Items people place have it off and never move. Items made before collision existed have it off too; arrange(collides: true) turns it on.\n\
+- After adding several items and links, tidy them (refs, or in: the frame) instead of arranging one by one; board_read's layout score says whether the board needs it.\n\
 - Write results and board_read describe layout in words — link lengths, crossings, overlaps — so you never need to look at the board.\n\n{apps}"
     )
 }
