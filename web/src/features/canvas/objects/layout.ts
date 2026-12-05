@@ -154,8 +154,9 @@ export async function layoutItem(item: CanvasItem, appState?: AppState): Promise
     case 'diagram':
       return layoutDiagram(c.lang, c.source, width);
     case 'app': {
-      // The card fills the app's box: the box is the frame its view mounts in.
-      const height = item.transform.height;
+      // The card fills the app's box: the box is the frame its view mounts in,
+      // laid out, like its view, at the box over its text scale.
+      const height = (item.transform.height * width) / item.transform.width;
       const picture = c.output?.card
         ? await cardPicture(c.output.card, {
             x: 1,
@@ -247,13 +248,14 @@ export function appCardHtml(
 }
 
 /**
- * The width an object is laid out at. A note or checklist with a text scale is
+ * The width an object is laid out at. A note, checklist or app with a text scale is
  * laid out at its width divided by the scale and drawn at its width, so its text
  * is that much larger with the same line breaks (canvas/text-scaling). A
  * diagram already scales with its box.
  */
 export function laidWidth(item: CanvasItem): number {
-  const scaled = item.content.kind === 'note' || item.content.kind === 'checklist';
+  const k = item.content.kind;
+  const scaled = k === 'note' || k === 'checklist' || k === 'app';
   return Math.max(1, item.transform.width / (scaled ? textScaleOf(item) : 1));
 }
 

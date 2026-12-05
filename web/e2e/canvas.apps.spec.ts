@@ -282,6 +282,37 @@ test('an app on screen is live over its card, follows it as the board zooms, and
   await expect(page.getByTestId('app-view')).toHaveCount(0);
 });
 
+test('a live view moves with its card while dragged, and a corner resize scales it whole', async ({
+  page,
+}) => {
+  await stubBoard(page);
+  await open(page);
+  await openView(page);
+  await expectAligned(page);
+
+  // Held mid-drag: the view is over the moving card, not left behind.
+  const at = await centreOf(page, APP);
+  await page.mouse.move(at.x, at.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 80, at.y + 90, { steps: 4 });
+  await page.mouse.move(at.x + 160, at.y + 140, { steps: 4 });
+  await expectAligned(page);
+  await page.mouse.up();
+  await expectAligned(page);
+
+  // A corner handle, clear of the view: the box and its view grow together.
+  await selectApp(page);
+  const r = await rectOf(page, APP);
+  const before = r.width;
+  await page.mouse.move(r.x + r.width, r.y + r.height);
+  await page.mouse.down();
+  await page.mouse.move(r.x + r.width + 120, r.y + r.height + 120, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await rectOf(page, APP)).width).toBeGreaterThan(before + 60);
+  await expect(page.getByTestId('app-view')).toBeVisible();
+  await expectAligned(page);
+});
+
 /** An app that draws a block and a figure, and tries everything a card must not keep. */
 const HOSTILE = `<!doctype html><html><head><script src="/kit.js"></script>
 <style>.chart{background:#c00;height:80px}.leak{background:url(https://x.example/bg.png)}</style></head>

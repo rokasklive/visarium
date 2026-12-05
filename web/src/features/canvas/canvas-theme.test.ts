@@ -13,7 +13,9 @@ const NAMES = [
   'accent',
   'accent-wash',
   'surface',
+  'ink',
   ...Array.from({ length: 6 }, (_, i) => `presence-${i}`),
+  ...Array.from({ length: 6 }, (_, i) => `series-${i + 1}`),
 ];
 
 /** Every token the canvas reads, valued `<theme>-<name>` so a read says which theme it came from. */

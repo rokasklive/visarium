@@ -4,6 +4,7 @@ import {
   curveOf,
   polylineMiddle,
   ports,
+  ROUTE_MARGIN,
   resample,
   routeAll,
   routeOne,
@@ -122,6 +123,17 @@ describe('many links', () => {
 });
 
 describe('curves', () => {
+  it('turns round a card in one corner at its clearance, not early in kinks', () => {
+    const a = box(0, 0, 300, 200);
+    const b = box(1300, 900, 300, 200);
+    const card = box(700, 400, 300, 200);
+    const { routes } = routeAll(
+      [{ id: 'l', fromItem: 'a', toItem: 'b', from: a, to: b }],
+      [a, b, card],
+    );
+    const inner = routes.get('l')?.points.slice(2, -2) ?? [];
+    expect(inner).toEqual([{ x: 700 - ROUTE_MARGIN, y: 600 + ROUTE_MARGIN }]);
+  });
   it('leaves and enters square to the sides', () => {
     const a = box(0, 0);
     const b = box(600, 0);

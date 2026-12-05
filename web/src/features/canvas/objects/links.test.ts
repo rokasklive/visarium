@@ -4,6 +4,7 @@ import {
   type CanvasItem,
   DEFAULT_APPEARANCE,
   FULL_CROP,
+  type Link,
 } from '@visarium/canvas-core';
 import { describe, expect, it } from 'vitest';
 import type { Layout } from './layout';
@@ -16,15 +17,18 @@ import {
   elementAt,
   groupDrawing,
   groupLinks,
+  humanize,
   type LinkGroup,
   LinkRoutes,
   labelBox,
   linkCounts,
   linkNear,
+  linkPhrase,
   linkPoints,
   nearestPoints,
   nextLinkType,
   segmentBetween,
+  sourceColours,
   tagAt,
 } from './links';
 import type { ObjectView } from './store';
@@ -273,7 +277,7 @@ describe('routed links (canvas/link-routing)', () => {
     ]);
     const r = labelBox(d, 1);
     expect((r.minX + r.maxX) / 2).toBeCloseTo(0);
-    expect(r.maxY).toBeCloseTo(-100);
+    expect((r.minY + r.maxY) / 2).toBeCloseTo(-100);
   });
 
   it('keep a padded end pointing into its box, however far out', () => {
@@ -346,5 +350,34 @@ describe('routed links (canvas/link-routing)', () => {
     expect(routes.easing(1050)).toBe(true);
     expect(routes.path('far', 1, 1050)).not.toEqual(settled);
     expect(routes.easing(1500)).toBe(false);
+  });
+});
+
+describe('link words and colours (canvas/links)', () => {
+  const l = (from: string, extra: object = {}) =>
+    ({
+      id: asLinkId(from),
+      from: { itemId: asItemId(from) },
+      to: { itemId: asItemId('z') },
+      linkType: 'feeds',
+      ...extra,
+    }) as Link;
+  it('says names as people write them', () => {
+    expect(humanize('battery_kwh')).toBe('Battery kWh');
+    expect(humanize('loadWh')).toBe('Load Wh');
+    expect(humanize('HTML')).toBe('HTML');
+    expect(linkPhrase(l('a', { view: 'outputs', path: 'loadWh', name: 'kwh' }))).toBe(
+      'Load Wh → kWh',
+    );
+    expect(linkPhrase(l('a', { view: 'tables', name: 'tables' }))).toBe('Tables');
+    expect(linkPhrase(l('a', { linkType: 'depends-on' }))).toBe('depends on');
+  });
+  it('gives each source its own colour, and a new source the next one', () => {
+    const c = sourceColours([l('b'), l('a'), l('a'), l('c')], ['1', '2']);
+    expect([c.get(asItemId('a')), c.get(asItemId('b')), c.get(asItemId('c'))]).toEqual([
+      '1',
+      '2',
+      '1',
+    ]);
   });
 });

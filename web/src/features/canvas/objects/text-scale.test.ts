@@ -1,6 +1,7 @@
 import { asItemId, type CanvasItem, DEFAULT_APPEARANCE, FULL_CROP } from '@visarium/canvas-core';
 import { describe, expect, it } from 'vitest';
 import { textScaleFor } from '../canvas-surface';
+import { laidOut } from './app-view';
 import { laidWidth } from './layout';
 import { layoutKey } from './store';
 
@@ -45,5 +46,17 @@ describe('text scale (canvas/text-scaling)', () => {
       content: { kind: 'placeholder' as const, intrinsicWidth: 1, intrinsicHeight: 1 },
     };
     expect(textScaleFor(image, wider, 'bottom-right')).toEqual({});
+  });
+
+  it('scales an app from a corner too, and lays its view out at its box over the scale', () => {
+    const app = { ...note(320), content: { kind: 'app' as const, title: 'A', html: '' } };
+    const wider = { ...app.transform, width: 640, height: 200 };
+    expect(textScaleFor(app, wider, 'bottom-left')).toEqual({ textScale: 2 });
+    expect(textScaleFor(app, wider, 'middle-left')).toEqual({});
+    expect(laidOut({ ...app, transform: wider, textScale: 2 })).toEqual({
+      width: 320,
+      height: 100,
+      scale: 2,
+    });
   });
 });

@@ -25,8 +25,8 @@ const WINDOW = 6;
 /** Cost multipliers: inside an item, in its margin. Finite, so a route can yield. */
 const ITEM_COST = 20;
 const MARGIN_COST = 3;
-/** The widest a route's corner is rounded, world units. */
-const CORNER_MAX = 120;
+/** The widest a route's corner is rounded, world units: a bend, not a sweep. */
+const CORNER_MAX = 40;
 /** Cost of a change of direction, in cells. */
 const TURN_COST = 0.5;
 /** Bundling: a cell an unrelated route uses costs this much more; one sharing an end, this factor. */
@@ -530,6 +530,12 @@ function finish(
     keptLanes.push(chainLanes[j] as number);
     i = j;
   }
+  tighten(
+    keptPts,
+    keptLanes,
+    clear,
+    blocking.map((r) => grow(r, ROUTE_MARGIN / 2)),
+  );
   return {
     id,
     ports: c.ports,
@@ -537,6 +543,57 @@ function finish(
     lanes: [0, ...keptLanes, 0],
     direct: false,
   };
+}
+
+/**
+ * Pulled to cell centres, a route turns up to a cell off the card it goes
+ * round, often as two kinks where one corner would do, so its bend starts
+ * early. Swap each corner, or pair of corners, for nothing or for one card
+ * corner (`corners` are the cards grown by the clearance) when that is still
+ * clear and shorter, counting each corner as a cell of length. Ends stay.
+ */
+function tighten(
+  pts: Vec2[],
+  lanes: number[],
+  clear: (u: Vec2, v: Vec2) => boolean,
+  boxes: readonly Rect[],
+): void {
+  const corners = boxes.flatMap((r) => [
+    { x: r.minX, y: r.minY },
+    { x: r.maxX, y: r.minY },
+    { x: r.minX, y: r.maxY },
+    { x: r.maxX, y: r.maxY },
+  ]);
+  const d = (u: Vec2, v: Vec2) => Math.hypot(v.x - u.x, v.y - u.y);
+  for (let pass = 0, changed = true; changed && pass < 8; pass++) {
+    changed = false;
+    for (let k = 1; k < pts.length - 1; k++)
+      for (let span = 2; span >= 1; span--) {
+        const end = k + span;
+        if (end > pts.length - 1) continue;
+        const a = pts[k - 1] as Vec2;
+        const b = pts[end] as Vec2;
+        let now = span * ROUTE_CELL;
+        for (let m = k; m <= end; m++) now += d(pts[m - 1] as Vec2, pts[m] as Vec2);
+        let best: Vec2[] | undefined;
+        let score = now - 1e-6;
+        if (clear(a, b) && d(a, b) < score) {
+          best = [];
+          score = d(a, b);
+        }
+        for (const q of corners) {
+          const len = d(a, q) + d(q, b) + ROUTE_CELL;
+          if (len < score && clear(a, q) && clear(q, b)) {
+            best = [q];
+            score = len;
+          }
+        }
+        if (!best) continue;
+        pts.splice(k, span, ...best);
+        lanes.splice(k, span, ...best.map(() => lanes[k] as number));
+        changed = true;
+      }
+  }
 }
 
 // --- curves ------------------------------------------------------------------

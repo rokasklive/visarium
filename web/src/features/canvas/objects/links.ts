@@ -102,6 +102,56 @@ export function linkLabel(link: Link): string {
   return `feeds · ${field}${link.name ? ` → ${link.name}` : ''}`;
 }
 
+/** Unit names a program writes in lower case, as people write them. */
+const UNITS: Record<string, string> = { kwh: 'kWh', wh: 'Wh', kw: 'kW', mwh: 'MWh', ah: 'Ah' };
+
+/** A program's name for a value, in words: `battery_kwh` → "Battery kWh", `loadWh` → "Load Wh". */
+export function humanize(name: string): string {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[\s_.-]+/)
+    .filter(Boolean);
+  return words
+    .map((w, k) => {
+      const unit = UNITS[w.toLowerCase()];
+      if (unit) return unit;
+      if (w.length > 1 && w === w.toUpperCase()) return w; // an acronym stays one
+      return k === 0 ? w[0]?.toUpperCase() + w.slice(1).toLowerCase() : w.toLowerCase();
+    })
+    .join(' ');
+}
+
+/**
+ * What a link says in focus, for people: "depends on", or for a data link what
+ * it carries into which input — "Load Wh → kWh". `linkLabel` keeps the wiring.
+ */
+export function linkPhrase(link: Link): string {
+  if (link.linkType !== 'feeds' || !link.view) return link.linkType.replace('-', ' ');
+  const what = humanize(link.path ?? link.view);
+  const into = link.name ? humanize(link.name) : '';
+  return into && into !== what ? `${what} → ${into}` : what;
+}
+
+/** What a data link's tag says at rest: the input it fills, in words. */
+export function linkTag(link: Link): string {
+  return humanize(link.name ?? link.view ?? '');
+}
+
+/**
+ * Each linking item's colour from `palette`, by the order the items' ids sort
+ * in: ids are time-ordered, so a new source takes the next colour and the
+ * others keep theirs.
+ * ponytail: a seventh source repeats the first's colour; pick by neighbours
+ * (graph colouring) if repeats land side by side on real boards.
+ */
+export function sourceColours(
+  links: Iterable<Link>,
+  palette: readonly string[],
+): Map<ItemId, string> {
+  const ids = [...new Set([...links].map((l) => l.from.itemId))].sort();
+  return new Map(ids.map((id, k) => [id, palette[k % palette.length] as string]));
+}
+
 /** The smallest named element of a diagram under a layout-unit point. */
 export function elementAt(layout: Layout, point: Vec2): string | undefined {
   let best: { name: string; area: number } | undefined;
@@ -396,11 +446,12 @@ export function linkNear(
 }
 
 /** The type label's box at a link's midpoint, for a click that cycles it. */
-export function labelBox(d: DrawnLink, zoom: number): Rect {
+export function labelBox(d: DrawnLink, zoom: number, text = linkPhrase(d.link)): Rect {
   const m = polylineMiddle(d.path).at;
-  const w = (linkLabel(d.link).length * 6.6 + 8) / zoom;
-  const h = 16 / zoom;
-  return { minX: m.x - w / 2, minY: m.y - h, maxX: m.x + w / 2, maxY: m.y };
+  const w = (text.length * 7 + 14) / zoom;
+  const h = 18 / zoom;
+  // A tag on the cable: centred on the line, which it interrupts.
+  return { minX: m.x - w / 2, minY: m.y - h / 2, maxX: m.x + w / 2, maxY: m.y + h / 2 };
 }
 
 /** Distance from a point to a polyline. */
@@ -415,7 +466,7 @@ export function distanceToPath(p: Vec2, path: readonly Vec2[]): number {
 /** How long a changed route takes to ease into its new path, ms. */
 export const ROUTE_EASE_MS = 180;
 /** Screen pixels between lanes of links sharing a gap. */
-const LANE_PX = 6;
+const LANE_PX = 9;
 /** Screen pixels each end keeps off its box: the source's, the target's (room for the arrowhead). */
 const PAD_FROM = 4;
 const PAD_TO = 6;
@@ -618,9 +669,9 @@ export function tagAt(
   const tip = path[path.length - 1];
   const back = path[path.length - 2];
   if (!tip || !back || !text) return undefined;
-  const w = (text.length * 6.6 + 4) / zoom;
-  const h = 12 / zoom;
-  const off = 12 / zoom;
+  const w = (text.length * 6.6 + 12) / zoom;
+  const h = 16 / zoom;
+  const off = 14 / zoom;
   const dx = tip.x - back.x;
   const dy = tip.y - back.y;
   if (Math.abs(dx) >= Math.abs(dy)) {

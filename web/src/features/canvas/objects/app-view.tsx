@@ -30,6 +30,7 @@ import {
   isLang,
   type OperationOrigin,
   rectsIntersect,
+  textScaleOf,
   transformBounds,
   type ViewportSize,
   worldToScreen,
@@ -99,6 +100,20 @@ let serverInfo: Promise<{ appsOrigin?: string | null }> | undefined;
 function sandboxOrigin(): Promise<boolean> {
   serverInfo ??= fetchServerInfo();
   return serverInfo.then((i) => !!i.appsOrigin);
+}
+
+/**
+ * The box an app's view is laid out in, and how much larger it is drawn: a
+ * corner resize scales an app's text with its box, as a note's
+ * (canvas/text-scaling), so the view lays out at the box over its text scale.
+ */
+export function laidOut(item: CanvasItem): { width: number; height: number; scale: number } {
+  const scale = textScaleOf(item);
+  return {
+    width: item.transform.width / scale,
+    height: item.transform.height / scale,
+    scale,
+  };
 }
 
 /** The app, when the board draws it itself: a program, not a page. */
@@ -367,11 +382,8 @@ export function useAppViews(d: AppViewDeps) {
     const item = deps.current.doc.item(id);
     const out = item?.content.kind === 'app' ? item.content.output : undefined;
     if (!ok || !item || !out || out.card) return;
-    const card = sizedCard(
-      await cleanCard(r.html),
-      item.transform.width - 2,
-      item.transform.height - 2 - APP_BAND,
-    );
+    const box = laidOut(item);
+    const card = sizedCard(await cleanCard(r.html), box.width - 2, box.height - 2 - APP_BAND);
     const now = deps.current.doc.item(id)?.content;
     if (card.length <= MAX_CARD && now?.kind === 'app' && now.output?.version === out.version)
       deps.current.commit({ type: 'app.card', itemId: id, version: out.version, html: card });
@@ -578,7 +590,7 @@ function AppFrame({
     const { item: now, commit: put } = latest.current;
     if (open.hidden || typeof height !== 'number' || !Number.isFinite(height)) return;
     // ponytail: grow-only, so a person's smaller card grows back to its content; a "fixed" flag if that bites.
-    const want = Math.min(FIT_MAX, Math.ceil(height) + APP_BAND + 2);
+    const want = Math.min(FIT_MAX, Math.ceil(height) + APP_BAND + 2) * laidOut(now).scale;
     if (want <= now.transform.height + 1) return;
     put({ type: 'item.transform', itemId: now.id, transform: { ...now.transform, height: want } });
   };
@@ -603,7 +615,7 @@ function AppFrame({
       return;
     snapshot.current = null;
     const version = out.version;
-    const t = app.transform;
+    const t = laidOut(app);
     void cleanCard(p.html).then((clean) => {
       const card = sizedCard(
         clean,
@@ -693,7 +705,7 @@ function AppFrame({
       const reply = (result: unknown) => send({ id: m.id as number, result });
       const fail = (code: number, message: string) =>
         send({ id: m.id as number, error: { code, message } });
-      const t = latest.current.item.transform;
+      const t = laidOut(latest.current.item);
       switch (m.method) {
         case 'ui/initialize':
           reply({
@@ -933,6 +945,9 @@ function AppFrame({
   }, [closing]);
 
   const at = worldToScreen(camera, size, localToWorld(item.transform, { x: 0, y: 0 }));
+  const box = laidOut(item);
+  /** Half a resize handle and a little, in the view's own px. */
+  const grip = 6 / (camera.zoom * box.scale);
   const title = item.content.kind === 'app' ? item.content.title : 'App';
   // The band is the card's own (layout.ts appBandHtml), now with the run in it.
   const state = appStateLabel(appState);
@@ -963,8 +978,8 @@ function AppFrame({
         style={{
           left: -100_000,
           top: 0,
-          width: item.transform.width,
-          height: item.transform.height,
+          width: box.width,
+          height: box.height,
         }}
       >
         <iframe
@@ -989,10 +1004,10 @@ function AppFrame({
       style={{
         left: at.x,
         top: at.y,
-        width: item.transform.width,
-        height: item.transform.height,
+        width: box.width,
+        height: box.height,
         transformOrigin: '0 0',
-        transform: `scale(${camera.zoom})`,
+        transform: `scale(${camera.zoom * box.scale})`,
       }}
     >
       <div
@@ -1049,6 +1064,9 @@ function AppFrame({
           sandbox="allow-scripts allow-same-origin"
           referrerPolicy="no-referrer"
           className={`block min-h-0 w-full flex-1 border-0 bg-surface ${active ? 'pointer-events-auto' : ''}`}
+          // Clipped (which clips the pointer too) clear of the board's resize
+          // handles on the box's edges, which the view would otherwise take.
+          style={active ? { clipPath: `inset(0 ${grip}px ${grip}px ${grip}px)` } : undefined}
         />
       )}
     </div>

@@ -31,7 +31,6 @@ import {
   groupOutline,
   type ItemId,
   ItemLod,
-  isDataLink,
   type LinkId,
   marqueeSelect,
   membershipBodies,
@@ -147,10 +146,12 @@ import {
   labelBox,
   layoutBox,
   linkCounts,
-  linkLabel,
   linkNear,
+  linkPhrase,
+  linkTag,
   nextLinkType,
   segmentBetween,
+  sourceColours,
   tagAt,
 } from './objects/links';
 import { loadMarkdown, loaded as objectRenderersLoaded } from './objects/loaders';
@@ -2193,14 +2194,29 @@ export function CanvasSurface({
     drawnLinks.current = list;
     if (linkRoutes.current.easing(now))
       requestAnimationFrame(() => linkShape.current?.getLayer()?.batchDraw());
-    const arrow = (path: readonly { x: number; y: number }[]) => {
+    // A cable: the line over a ground-coloured casing, so crossing links stay
+    // apart, and an arrowhead sized to the line.
+    const arrow = (path: readonly { x: number; y: number }[], cased = false) => {
       const tip = path[path.length - 1];
       const back = path[path.length - 2];
       if (!tip || !back) return;
       const angle = Math.atan2(tip.y - back.y, tip.x - back.x);
-      const head = 7 / zoom;
-      c.beginPath();
-      for (const [i, p] of path.entries()) i === 0 ? c.moveTo(p.x, p.y) : c.lineTo(p.x, p.y);
+      const width = c.lineWidth;
+      const head = 4 / zoom + 2.4 * width;
+      const trace = () => {
+        c.beginPath();
+        for (const [i, p] of path.entries()) i === 0 ? c.moveTo(p.x, p.y) : c.lineTo(p.x, p.y);
+      };
+      if (cased) {
+        const colour = c.strokeStyle;
+        c.strokeStyle = theme.ground;
+        c.lineWidth = width + 2 / zoom;
+        trace();
+        c.stroke();
+        c.strokeStyle = colour;
+        c.lineWidth = width;
+      }
+      trace();
       c.stroke();
       c.beginPath();
       c.moveTo(tip.x, tip.y);
@@ -2219,7 +2235,7 @@ export function CanvasSurface({
       );
     };
     c.save();
-    c.font = `${11 / zoom}px ui-sans-serif, system-ui, sans-serif`;
+    c.font = `500 ${11 / zoom}px ui-sans-serif, system-ui, sans-serif`;
     c.textAlign = 'center';
     c.textBaseline = 'bottom';
     c.lineJoin = 'round';
@@ -2229,6 +2245,22 @@ export function CanvasSurface({
       c.lineWidth = 4 / zoom;
       c.strokeText(text, x, y);
       c.fillText(text, x, y);
+    };
+    // A tag on a cable: a ground pill edged in the link's colour, ink text.
+    const pill = (text: string, r: Rect, colour: string) => {
+      const h = r.maxY - r.minY;
+      c.fillStyle = theme.ground;
+      c.strokeStyle = colour;
+      c.lineWidth = 1.25 / zoom;
+      c.beginPath();
+      c.roundRect(r.minX, r.minY, r.maxX - r.minX, h, h / 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = theme.ink;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(text, (r.minX + r.maxX) / 2, (r.minY + r.maxY) / 2);
+      c.textBaseline = 'bottom';
     };
     // An app's chain: its items marked, so the path reads end to end.
     if (chain) {
@@ -2241,66 +2273,64 @@ export function CanvasSurface({
       }
       c.setLineDash([]);
     }
-    // Faded links first, so what is in focus draws over them.
+    // Faded links first, so what is in focus draws over them. Each link draws
+    // in its source item's colour (canvas/links); focus thickens, never recolours.
+    const colours = sourceColours(doc.links(), theme.series);
+    // Cables thicken a little as you zoom in, up to 1.6× at 160%.
+    const girth = Math.min(1.6, Math.max(1, zoom)) / zoom;
     const tags: Rect[] = [];
+    const labels: { text: string; box: Rect; colour: string }[] = [];
     for (const d of [...list].sort((p, q) => Number(q.faded) - Number(p.faded))) {
       const hot = d.count === 1 && (d.link.id === hoveredLink || d.link.id === selectedLink);
       const broken = d.count === 1 && (d.from.broken || d.to.broken);
       const inFocus = d.count === 1 && focus.links.has(d.link.id);
-      const data = d.count === 1 && isDataLink(d.link.linkType);
-      const colour =
-        hot || inFocus
-          ? theme.accent
-          : broken
-            ? theme.frame
-            : d.faded
-              ? theme.linkFaded
-              : data
-                ? theme.accent
-                : theme.label;
+      const colour = broken
+        ? theme.frame
+        : d.faded
+          ? theme.linkFaded
+          : (colours.get(d.link.from.itemId) ?? theme.label);
       c.globalAlpha = d.faded ? 0.35 : 1;
       c.strokeStyle = colour;
       c.fillStyle = colour;
-      c.lineWidth = (d.link.id === selectedLink && d.count === 1 ? 2.5 : 1.5) / zoom;
+      c.lineWidth =
+        (d.link.id === selectedLink && d.count === 1 ? 4.5 : hot ? 4 : inFocus ? 3.5 : 2.5) * girth;
       c.setLineDash(broken ? [5 / zoom, 4 / zoom] : []);
-      arrow(d.path);
+      arrow(d.path, !d.faded);
       c.setLineDash([]);
-      const m = polylineMiddle(d.path).at;
+      c.globalAlpha = 1;
       if (d.count > 1) {
-        // Where the type label would be: how many links this line stands for.
-        halo(`×${d.count}`, m.x, m.y - 3 / zoom, colour);
-        c.globalAlpha = 1;
+        // Where the label would be: how many links this line stands for.
+        const text = `×${d.count}`;
+        labels.push({ text, box: labelBox(d, zoom, text), colour });
         continue;
       }
       if (hot) {
+        c.strokeStyle = colour;
         c.lineWidth = 1.5 / zoom;
         outline(d.from.box);
         outline(d.to.box);
       }
       if (hot || d.labelled || inFocus) {
-        const text = broken ? `broken · ${linkLabel(d.link)}` : linkLabel(d.link);
+        const text = broken ? `broken · ${linkPhrase(d.link)}` : linkPhrase(d.link);
+        const box = labelBox(d, zoom, text);
         // A chain's labels give way to each other; the hovered link's never does.
-        const w = c.measureText(text).width / 2;
-        const box = { minX: m.x - w, minY: m.y - 15 / zoom, maxX: m.x + w, maxY: m.y };
         if (hot || !tags.some((t) => rectsIntersect(t, box))) {
           tags.push(box);
-          halo(text, m.x, m.y - 3 / zoom, colour);
+          labels.push({ text, box, colour });
         }
       } else if (d.link.linkType === 'feeds' && !d.faded) {
         // At rest a data link names the input it feeds, where it enters.
-        const tag = d.link.name ?? d.link.view ?? '';
+        const tag = linkTag(d.link);
         const box = tagAt(d.path, tag, zoom);
         if (tag && box && !tags.some((t) => rectsIntersect(t, box.rect))) {
           tags.push(box.rect);
-          c.textAlign = box.align;
-          c.textBaseline = 'middle';
-          halo(tag, box.x, box.y, colour);
-          c.textAlign = 'center';
-          c.textBaseline = 'bottom';
+          labels.push({ text: tag, box: box.rect, colour });
         }
       }
-      c.globalAlpha = 1;
     }
+    // Tags over every cable, so no line runs through one.
+    for (const l of labels) pill(l.text, l.box, l.colour);
+    c.textAlign = 'center';
     // With links on focus only, each item says how many it has, so none looks unlinked.
     if (linksOnFocus) {
       c.textAlign = 'right';
@@ -2619,6 +2649,33 @@ export function CanvasSurface({
     claim(touched);
   };
 
+  /**
+   * A live app's view is DOM over the board, placed from the document, which a
+   * drag does not change until the drop: move each view with its node by a
+   * `translate` (React leaves that property alone), and clear it once the drop
+   * has re-placed the view (canvas/apps).
+   */
+  const appViewOf = (id: ItemId) =>
+    document.querySelector<HTMLElement>(`[data-testid="app-view"][data-item-id="${id}"]`);
+  const followApps = (moved: ReadonlyMap<ItemId, Transform>) => {
+    for (const [id, t] of moved) {
+      const view = appViewOf(id);
+      const was = doc.item(id)?.transform;
+      if (!view || !was) continue;
+      view.style.translate = `${(t.x - was.x) * camera.zoom}px ${(t.y - was.y) * camera.zoom}px`;
+    }
+  };
+  /** Undo `followApps` and `hideApps` after React has drawn the views where they now are. */
+  const settleApps = (ids: Iterable<ItemId>) => {
+    const views = [...ids].flatMap((id) => appViewOf(id) ?? []);
+    requestAnimationFrame(() => {
+      for (const v of views) {
+        v.style.translate = '';
+        v.style.visibility = '';
+      }
+    });
+  };
+
   /** Siblings follow imperatively — no React render per pointermove. */
   const onDragMove = (item: CanvasItem, e: Konva.KonvaEventObject<DragEvent>) => {
     const slide = cropGesture.current;
@@ -2651,6 +2708,7 @@ export function CanvasSurface({
       markAt(item.id, e.target.x(), e.target.y());
       moveGroupDrag(e.target.x() - item.transform.x, e.target.y() - item.transform.y);
       previewNow(moved);
+      followApps(moved);
       previewFrames(moved);
       return;
     }
@@ -2668,6 +2726,7 @@ export function CanvasSurface({
       at(id, start.x + dx, start.y + dy);
     }
     previewNow(moved);
+    followApps(moved);
     previewFrames(moved);
   };
 
@@ -2697,6 +2756,7 @@ export function CanvasSurface({
     // A drag without recorded origins moved only the pressed item.
     const ids = dragOrigins.current.size > 0 ? [...dragOrigins.current.keys()] : [item.id];
     dragOrigins.current.clear();
+    settleApps(ids);
     const positions = new Map<ItemId, Transform>();
     for (const id of ids) {
       const node = stageRef.current?.findOne(`#${id}`);
@@ -2757,6 +2817,11 @@ export function CanvasSurface({
   const transformAnchor = useRef('');
   const onTransformStart = () => {
     setGesturing(true);
+    // A view cannot stretch with its node: hide it, and let its card be drawn.
+    for (const node of transformerRef.current?.nodes() ?? []) {
+      const view = appViewOf(node.id() as ItemId);
+      if (view) view.style.visibility = 'hidden';
+    }
     const anchor = transformerRef.current?.getActiveAnchor() ?? '';
     transformAnchor.current = anchor;
     if (!cropping || !cropTarget || anchor.startsWith('rotater')) return;
@@ -2848,6 +2913,7 @@ export function CanvasSurface({
   };
 
   const onTransformEnd = () => {
+    settleApps((transformerRef.current?.nodes() ?? []).map((n) => n.id() as ItemId));
     if (cropGesture.current?.kind === 'edges') {
       endCrop();
       return;
@@ -3730,7 +3796,7 @@ function moveBy(
 }
 
 /**
- * A corner handle on a note or checklist scales its text with its box; a side
+ * A corner handle on a note, checklist or app scales its text with its box; a side
  * handle only changes its width, and the text reflows (canvas/text-scaling).
  * The text scale to send with the transform, or nothing.
  */
@@ -3739,7 +3805,8 @@ export function textScaleFor(
   next: Transform,
   anchor: string,
 ): { textScale: number } | Record<string, never> {
-  if (!item || (item.content.kind !== 'note' && item.content.kind !== 'checklist')) return {};
+  const kind = item?.content.kind;
+  if (!item || (kind !== 'note' && kind !== 'checklist' && kind !== 'app')) return {};
   if (!/^(top|bottom)-(left|right)$/.test(anchor)) return {};
   const factor = next.width / item.transform.width;
   if (!Number.isFinite(factor) || Math.abs(factor - 1) < 1e-6) return {};
