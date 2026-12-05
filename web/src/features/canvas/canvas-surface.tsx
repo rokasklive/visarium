@@ -356,7 +356,7 @@ interface FrameEntry {
 type Gesture =
   | { kind: 'none' }
   | { kind: 'pan'; x: number; y: number }
-  | { kind: 'marquee'; origin: { x: number; y: number } };
+  | { kind: 'marquee'; origin: { x: number; y: number }; label?: GroupId | undefined };
 
 export function CanvasSurface({
   doc,
@@ -1985,7 +1985,13 @@ export function CanvasSurface({
     // A notice about the last copy or drag is replaced by the next gesture, as
     // UX_PRINCIPLES says — it never outlives what it was about.
     if (e.evt.button === 0) setInterchangeNotice(null);
-    const hitEmpty = e.target === e.target.getStage();
+    // A group's title is open board for a drag (a marquee), and a click on it
+    // fits the group (canvas/group-labels).
+    const label =
+      e.target.name() === 'group-label-knockout'
+        ? (e.target.id().slice(GROUP_KNOCKOUT.length) as GroupId)
+        : undefined;
+    const hitEmpty = e.target === e.target.getStage() || label !== undefined;
     const wantsPan = tool === 'pan' || spaceHeld.current || e.evt.button === 1;
     if (hitEmpty) setSelectedLink(null);
     if (!hitEmpty && !wantsPan) return; // the node's own drag handles it
@@ -2000,7 +2006,7 @@ export function CanvasSurface({
       return;
     }
     const origin = screenToWorld(camera, size, pointerIn(container, e.evt));
-    gesture.current = { kind: 'marquee', origin };
+    gesture.current = { kind: 'marquee', origin, label };
     setMarquee({ minX: origin.x, minY: origin.y, maxX: origin.x, maxY: origin.y });
   };
 
@@ -2049,6 +2055,13 @@ export function CanvasSurface({
       setMarquee(null);
       if (!area) return;
       const dragged = area.maxX - area.minX > 1 || area.maxY - area.minY > 1;
+      // A click on a group's title, give or take a hand's tremor on screen.
+      const zoom = view.current.camera.zoom;
+      if (g.label && Math.max(area.maxX - area.minX, area.maxY - area.minY) * zoom < 4) {
+        const bounds = doc.groupBounds(g.label);
+        if (bounds) setCamera(fitRect(view.current.size, bounds));
+        return;
+      }
       // A click, not a drag, near a link is a click on it (LINK_REACH_PX).
       const near = dragged ? undefined : pickLinkRef.current.linkAt({ x: area.minX, y: area.minY });
       if (near) return pickLinkRef.current.pickLink(near);
@@ -2919,7 +2932,11 @@ export function CanvasSurface({
         const item = doc.item(id);
         if (!item) continue;
         const box = anchorBox(item, objects.view(item), null, liveTransform(item)).box;
-        halo(`${n} link${n === 1 ? '' : 's'}`, box.maxX, box.minY - 3 / zoom, theme.label);
+        const text = `${n} link${n === 1 ? '' : 's'}`;
+        // Far out the counts are clutter: one shows over an item at least
+        // twice its own width on screen.
+        if (box.maxX - box.minX < 2 * c.measureText(text).width) continue;
+        halo(text, box.maxX, box.minY - 3 / zoom, theme.label);
       }
       c.textAlign = 'center';
     }
@@ -3879,9 +3896,9 @@ export function CanvasSurface({
           {/*
             Group labels over the items (canvas/group-labels): far out a label is
             larger than its group, and wayfinding is the one thing still legible
-            there, so nothing is drawn through it.
+            there, so nothing is drawn through it. A click on one fits its group.
           */}
-          <Layer listening={false}>
+          <Layer>
             {groupLabels.map((group) => (
               <Fragment key={group.groupId}>
                 <KonvaRect
@@ -3889,8 +3906,15 @@ export function CanvasSurface({
                   id={`${GROUP_KNOCKOUT}${group.groupId}`}
                   {...group.knockout}
                   fill={theme.ground}
-                  listening={false}
                   perfectDrawEnabled={false}
+                  onMouseEnter={(e) => {
+                    const c = e.target.getStage()?.container();
+                    if (c) c.style.cursor = 'pointer';
+                  }}
+                  onMouseLeave={(e) => {
+                    const c = e.target.getStage()?.container();
+                    if (c) c.style.cursor = '';
+                  }}
                 />
                 <KonvaText
                   name="group-label"
