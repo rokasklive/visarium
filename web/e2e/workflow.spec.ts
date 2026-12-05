@@ -516,6 +516,8 @@ test('the whole loop: build a board, live in it, come back, and clean up', async
   await expect(page.getByRole('img', { name: 'kitchen-north-light.png' })).toBeVisible();
 
   // Sorting by name is a first page, not a continuation of the old cursor.
+  // The sort shares its row with the selection's actions, so clear it first.
+  await page.getByRole('button', { name: 'clear selection' }).click();
   await page.getByLabel('sort').selectOption('name');
   await expect(page).toHaveURL(/[?&]sort=name/);
   await expect(cells).toHaveCount(4);

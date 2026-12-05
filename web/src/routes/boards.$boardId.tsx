@@ -4,7 +4,7 @@ import { useRecentAssets } from '~/api/assets';
 import { useBoardDocument } from '~/api/boards';
 import { useElementSize } from '~/components/use-element-size';
 import { BENCH_IMAGES } from '~/features/canvas/bench-images';
-import { buildBoard, GENERATED_BOARDS } from '~/features/canvas/board-fixture';
+import { buildBoard, GENERATED_BOARDS, GENERATED_LINKS } from '~/features/canvas/board-fixture';
 import { CanvasSurface } from '~/features/canvas/canvas-surface';
 import { ShareButton } from '~/features/sharing/share-panel';
 
@@ -40,6 +40,7 @@ function BoardCanvas() {
             count: GENERATED_BOARDS[boardId] ?? 10_000,
             seed: 1,
             groupSize: 6,
+            links: GENERATED_LINKS[boardId] ?? 0,
             ...(fromLibrary ? { assets: assets.data ?? [] } : { images: BENCH_IMAGES }),
           })
         : undefined,

@@ -144,16 +144,26 @@ test('on System, an open board and its diagrams follow the computer to light', a
   expect(pumlLight.svg).not.toBe(pumlDark.svg);
 });
 
-test('canvas apps are a Labs experiment, off until turned on on this device', async ({ page }) => {
+test('canvas apps are a Labs experiment, off until turned on for the account', async ({ page }) => {
   await signedIn(page);
   await stubSettings(page);
+  // The account keeps the switch (canvas/apps), so every browser sees the same.
+  let labs = { canvasApps: false };
+  const saved: unknown[] = [];
+  await page.route('**/api/accounts/me/labs', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      labs = route.request().postDataJSON();
+      saved.push(labs);
+    }
+    await route.fulfill({ json: labs });
+  });
   await page.goto('/settings');
-  const toggle = page.getByTestId('canvas-apps-setting').getByRole('checkbox');
-  await expect(toggle).not.toBeChecked();
-  await toggle.check();
+  const toggle = () => page.getByTestId('canvas-apps-setting').getByRole('checkbox');
+  await expect(toggle()).not.toBeChecked();
+  await toggle().check();
+  await expect.poll(() => saved).toEqual([{ canvasApps: true }]);
   await page.reload();
-  await expect(page.getByTestId('canvas-apps-setting').getByRole('checkbox')).toBeChecked();
-  expect(await page.evaluate(() => localStorage.getItem('visarium.labs.canvasApps'))).toBe('on');
-  await page.getByTestId('canvas-apps-setting').getByRole('checkbox').uncheck();
-  expect(await page.evaluate(() => localStorage.getItem('visarium.labs.canvasApps'))).toBeNull();
+  await expect(toggle()).toBeChecked();
+  await toggle().uncheck();
+  await expect.poll(() => labs.canvasApps).toBe(false);
 });

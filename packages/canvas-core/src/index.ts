@@ -19,6 +19,7 @@ export * from './model';
 export * from './operations';
 export * from './outline';
 export * from './protocol';
+export * from './routes';
 export * from './selection';
 export * from './spatial-index';
 export * from './viewport';

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Labs } from '@visarium/api-client';
+import { useState } from 'react';
 
 /**
  * Experiments a person turns on (Settings → Labs). Off by default, kept on the
@@ -36,10 +37,19 @@ async function writeLabs(body: Labs): Promise<Labs> {
 export function useCanvasApps(): [boolean, (on: boolean) => void] {
   const queryClient = useQueryClient();
   const { data } = useQuery({ queryKey: labsKey, queryFn: readLabs });
+  // The switch as clicked, until the account confirms it: a controlled
+  // checkbox would otherwise snap back for the tick the query cache takes.
+  const [pending, setPending] = useState<boolean>();
   const save = useMutation({
     mutationFn: writeLabs,
-    onMutate: (next) => queryClient.setQueryData(labsKey, next),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: labsKey }),
+    onSuccess: (next) => queryClient.setQueryData(labsKey, next),
+    onSettled: () => setPending(undefined),
   });
-  return [data?.canvasApps ?? false, (on) => save.mutate({ canvasApps: on })];
+  return [
+    pending ?? data?.canvasApps ?? false,
+    (on) => {
+      setPending(on);
+      save.mutate({ canvasApps: on });
+    },
+  ];
 }

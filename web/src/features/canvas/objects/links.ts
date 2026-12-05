@@ -11,13 +11,23 @@ import {
   type Anchor,
   type CanvasItem,
   type CanvasItemContent,
+  type CoarseRoute,
+  curveOf,
+  directCubic,
   type ItemId,
   isDataLink,
   type Link,
   type LinkId,
   type LinkType,
+  polylineMiddle,
+  ports as portsOf,
   type Rect,
+  type RoutedLink,
+  type RouteRequest,
+  resample,
+  routeAll,
   SEMANTIC_LINK_TYPES,
+  sampleCurve,
   type Transform,
   type Vec2,
 } from '@visarium/canvas-core';
@@ -296,7 +306,10 @@ export const midpoint = (s: Segment): Vec2 => ({
  */
 export interface DrawnLink {
   readonly link: Link;
+  /** Where it starts and ends (the path's first and last points). */
   readonly segment: Segment;
+  /** Its route as drawn, a polyline in world units (canvas/link-routing). */
+  readonly path: readonly Vec2[];
   readonly from: AnchorBox;
   readonly to: AnchorBox;
   /** How many links this line stands for; 1 for a fanned-out or single link. */
@@ -376,7 +389,7 @@ export function linkNear(
 ): DrawnLink | undefined {
   let best: { d: DrawnLink; distance: number } | undefined;
   for (const d of links) {
-    const distance = distanceToSegment(p, d.segment);
+    const distance = distanceToPath(p, d.path);
     if (distance <= slop && (!best || distance < best.distance)) best = { d, distance };
   }
   return best?.d;
@@ -384,8 +397,247 @@ export function linkNear(
 
 /** The type label's box at a link's midpoint, for a click that cycles it. */
 export function labelBox(d: DrawnLink, zoom: number): Rect {
-  const m = midpoint(d.segment);
+  const m = polylineMiddle(d.path).at;
   const w = (linkLabel(d.link).length * 6.6 + 8) / zoom;
   const h = 16 / zoom;
   return { minX: m.x - w / 2, minY: m.y - h, maxX: m.x + w / 2, maxY: m.y };
+}
+
+/** Distance from a point to a polyline. */
+export function distanceToPath(p: Vec2, path: readonly Vec2[]): number {
+  if (path.length === 1) return Math.hypot(p.x - (path[0] as Vec2).x, p.y - (path[0] as Vec2).y);
+  let best = Number.POSITIVE_INFINITY;
+  for (let k = 1; k < path.length; k++)
+    best = Math.min(best, distanceToSegment(p, { from: path[k - 1] as Vec2, to: path[k] as Vec2 }));
+  return best;
+}
+
+/** How long a changed route takes to ease into its new path, ms. */
+export const ROUTE_EASE_MS = 180;
+/** Screen pixels between lanes of links sharing a gap. */
+const LANE_PX = 6;
+/** Screen pixels each end keeps off its box: the source's, the target's (room for the arrowhead). */
+const PAD_FROM = 4;
+const PAD_TO = 6;
+
+/**
+ * The board's link routes (canvas/link-routing): routed together, kept while
+ * nothing they depend on changes, rerouted only where a change reaches, and
+ * eased from their old path into their new one.
+ */
+export class LinkRoutes {
+  #key = '';
+  #coarse = new Map<string, CoarseRoute>();
+  #linkKeys = new Map<string, string>();
+  #routes = new Map<string, RoutedLink>();
+  #zoom = 0;
+  #paths = new Map<string, Vec2[]>();
+  #ease = new Map<string, { from: Vec2[]; start: number }>();
+
+  /**
+   * Route `reqs` among `obstacles`. `version` counts the document's changes:
+   * while it and the links' ends stay the same, the obstacles are not even
+   * gathered (a pan or a zoom costs nothing here).
+   */
+  update(
+    reqs: readonly RouteRequest[],
+    gather: () => readonly Rect[],
+    now: number,
+    version: number,
+  ): void {
+    const key = `${version}|${reqs.map((r) => `${r.id}:${rk(r.from)}>${rk(r.to)}`).join(';')}`;
+    if (key === this.#key) return;
+    this.#key = key;
+    const obstacles = gather();
+    const keep = new Map<string, CoarseRoute>();
+    const keys = new Map<string, string>();
+    for (const r of reqs) {
+      const k = linkKey(r, obstacles);
+      keys.set(r.id, k);
+      const old = this.#coarse.get(r.id);
+      if (old && this.#linkKeys.get(r.id) === k) keep.set(r.id, old);
+    }
+    const before = this.#paths;
+    const { routes, coarse } = routeAll(reqs, obstacles, keep);
+    this.#coarse = coarse;
+    this.#linkKeys = keys;
+    this.#routes = routes;
+    this.#paths = new Map();
+    // A route that changed eases from where it was drawn.
+    for (const [id, old] of before) {
+      const next = this.#path(id);
+      if (next && !samePath(old, next))
+        this.#ease.set(id, { from: resample(this.#drawn(id, old, now), 32), start: now });
+    }
+  }
+
+  /** A routed link's path as drawn at `zoom` and time `now`, or undefined if not routed. */
+  path(id: string, zoom: number, now: number): Vec2[] | undefined {
+    if (zoom !== this.#zoom) {
+      this.#zoom = zoom;
+      this.#paths = new Map();
+    }
+    const p = this.#path(id);
+    return p ? this.#drawn(id, p, now) : undefined;
+  }
+
+  /** Whether some route is still easing: draw again next frame. */
+  easing(now: number): boolean {
+    for (const [id, e] of this.#ease) if (now - e.start >= ROUTE_EASE_MS) this.#ease.delete(id);
+    return this.#ease.size > 0;
+  }
+
+  #path(id: string): Vec2[] | undefined {
+    const cached = this.#paths.get(id);
+    if (cached) return cached;
+    const r = this.#routes.get(id);
+    if (!r || this.#zoom === 0) return undefined;
+    const p = padEnds(sampleCurve(curveOf(r, LANE_PX / this.#zoom)), r, this.#zoom);
+    this.#paths.set(id, p);
+    return p;
+  }
+
+  #drawn(id: string, p: Vec2[], now: number): Vec2[] {
+    const e = this.#ease.get(id);
+    if (!e) return p;
+    const t = Math.min(1, (now - e.start) / ROUTE_EASE_MS);
+    if (t >= 1) return p;
+    const k = t * t * (3 - 2 * t);
+    const n = e.from.length;
+    const to = resample(p, n);
+    return e.from.map((a, i) => {
+      const b = to[i] as Vec2;
+      return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+    });
+  }
+}
+
+/** A link of a dragged item: one gentle curve between its live boxes, not routed until the drop. */
+export function dragPath(from: Rect, to: Rect, zoom: number): Vec2[] {
+  const p = portsOf(from, to);
+  const pts = p.overlap ? [p.from.at, p.to.at] : sampleCurve([directCubic(p.from, p.to)]);
+  return padEnds(pts, { ports: p }, zoom);
+}
+
+/** Each end a few screen pixels off its box, along its side's normal. */
+function padEnds(pts: Vec2[], r: { ports: RoutedLink['ports'] }, zoom: number): Vec2[] {
+  if (pts.length < 2) return pts;
+  const out = pts.slice();
+  const { from, to } = r.ports;
+  const a = out[0] as Vec2;
+  const b = out[out.length - 1] as Vec2;
+  if (r.ports.overlap) return out;
+  // Samples inside the padding would turn the end back on itself.
+  const off = (p: Vec2, q: Vec2, n: Vec2) => (p.x - q.x) * n.x + (p.y - q.y) * n.y;
+  while (out.length > 2 && off(out[out.length - 2] as Vec2, b, to.normal) < PAD_TO / zoom)
+    out.splice(out.length - 2, 1);
+  while (out.length > 2 && off(out[1] as Vec2, a, from.normal) < PAD_FROM / zoom) out.splice(1, 1);
+  out[0] = {
+    x: a.x + (from.normal.x * PAD_FROM) / zoom,
+    y: a.y + (from.normal.y * PAD_FROM) / zoom,
+  };
+  out[out.length - 1] = {
+    x: b.x + (to.normal.x * PAD_TO) / zoom,
+    y: b.y + (to.normal.y * PAD_TO) / zoom,
+  };
+  return out;
+}
+
+const rk = (r: Rect) => `${r.minX},${r.minY},${r.maxX},${r.maxY}`;
+
+/** What one link's route depends on: its ends and the items within its search window. */
+function linkKey(r: RouteRequest, obstacles: readonly Rect[]): string {
+  const m = 6 * 24;
+  const w = {
+    minX: Math.min(r.from.minX, r.to.minX) - m,
+    minY: Math.min(r.from.minY, r.to.minY) - m,
+    maxX: Math.max(r.from.maxX, r.to.maxX) + m,
+    maxY: Math.max(r.from.maxY, r.to.maxY) + m,
+  };
+  const near = obstacles.filter(
+    (o) => o.maxX > w.minX && o.minX < w.maxX && o.maxY > w.minY && o.minY < w.maxY,
+  );
+  return `${rk(r.from)}>${rk(r.to)}|${near.map(rk).join(';')}`;
+}
+
+function samePath(a: readonly Vec2[], b: readonly Vec2[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (p, i) => Math.abs(p.x - (b[i] as Vec2).x) < 0.5 && Math.abs(p.y - (b[i] as Vec2).y) < 0.5,
+    )
+  );
+}
+
+/**
+ * An app's chain (canvas/links): every link that feeds it, directly or through
+ * other apps, and every link it feeds or updates, directly or through other
+ * apps, with the items they reach.
+ */
+export function chainOf(
+  links: Iterable<Link>,
+  start: ItemId,
+  isApp: (id: ItemId) => boolean,
+): { links: Set<LinkId>; items: Set<ItemId> } {
+  const all = [...links];
+  const out = { links: new Set<LinkId>(), items: new Set<ItemId>([start]) };
+  const walk = (down: boolean) => {
+    const seen = new Set<ItemId>([start]);
+    const queue = [start];
+    while (queue.length > 0) {
+      const at = queue.shift() as ItemId;
+      for (const l of all) {
+        const here = down ? l.from.itemId : l.to.itemId;
+        const there = down ? l.to.itemId : l.from.itemId;
+        const flows = l.linkType === 'feeds' || (down && l.linkType === 'updates');
+        if (here !== at || !flows) continue;
+        out.links.add(l.id);
+        out.items.add(there);
+        if (!seen.has(there) && isApp(there)) {
+          seen.add(there);
+          queue.push(there);
+        }
+      }
+    }
+  };
+  walk(false);
+  walk(true);
+  return out;
+}
+
+/**
+ * Where a data link's input tag goes (canvas/links): beside the arrowhead,
+ * back along the line where it enters its target; its box, for keeping tags
+ * on one side apart.
+ */
+export function tagAt(
+  path: readonly Vec2[],
+  text: string,
+  zoom: number,
+): { x: number; y: number; align: 'left' | 'right'; rect: Rect } | undefined {
+  const tip = path[path.length - 1];
+  const back = path[path.length - 2];
+  if (!tip || !back || !text) return undefined;
+  const w = (text.length * 6.6 + 4) / zoom;
+  const h = 12 / zoom;
+  const off = 12 / zoom;
+  const dx = tip.x - back.x;
+  const dy = tip.y - back.y;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    // In from the side: on the line's far side of the arrowhead, just above it.
+    const right = dx < 0;
+    const x = tip.x + (right ? off : -off);
+    const y = tip.y - h / 2 - 2 / zoom;
+    const minX = right ? x : x - w;
+    return {
+      x,
+      y,
+      align: right ? 'left' : 'right',
+      rect: { minX, minY: y - h / 2, maxX: minX + w, maxY: y + h / 2 },
+    };
+  }
+  // In from above or below: beside the line, back from the arrowhead.
+  const x = tip.x + 4 / zoom;
+  const y = tip.y + (dy > 0 ? -off : off);
+  return { x, y, align: 'left', rect: { minX: x, minY: y - h / 2, maxX: x + w, maxY: y + h / 2 } };
 }

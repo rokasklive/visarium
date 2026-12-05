@@ -480,12 +480,16 @@ fn placed_line(
         format!("{who} {} {}", place::side_of(spot, &at.target), at.name)
     };
     let mut crossing = false;
+    let rects: Vec<Rect> = l.items.iter().map(|(r, _)| *r).collect();
     for (end, label) in ends {
+        // Crossings and length are the route's, as the board draws it; other
+        // links still meet it as the straight line between its ends.
         let s = place::segment(spot, &end.anchor);
+        let route = place::route_to(&rects, spot, end);
         let mut crossed: Vec<String> = l
             .items
             .iter()
-            .filter(|(r, _)| *r != end.owner && r != spot && place::hits(&s, r))
+            .filter(|(r, _)| *r != end.owner && r != spot && route.hits(r))
             .map(|(_, n)| n.clone())
             .collect();
         // A frame counts when the line enters it from outside, not when it
@@ -494,7 +498,7 @@ fn placed_line(
             l.outlines
                 .iter()
                 .filter(|(r, _)| {
-                    place::hits(&s, r) && !end.owner.overlaps(r, 0.0) && !spot.overlaps(r, 0.0)
+                    route.hits(r) && !end.owner.overlaps(r, 0.0) && !spot.overlaps(r, 0.0)
                 })
                 .map(|(_, n)| n.clone()),
         );
@@ -509,7 +513,7 @@ fn placed_line(
         crossing |= !crossed.is_empty();
         line.push_str(&format!(
             " · link to {label} {}px, crosses {}",
-            place::length(&s).round(),
+            route.length.round(),
             if crossed.is_empty() {
                 "nothing".into()
             } else {

@@ -536,7 +536,7 @@ test("a feeds link's label opens what it carries: view, field and name", async (
     ],
   });
   const c = await open(page);
-  type Drawn = { id: string; from: { x: number; y: number }; to: { x: number; y: number } };
+  type Drawn = { id: string; mid: { x: number; y: number } };
   const lines = () =>
     page.evaluate(() =>
       (window as unknown as { __objects: { links(): Drawn[] } }).__objects.links(),
@@ -544,10 +544,13 @@ test("a feeds link's label opens what it carries: view, field and name", async (
   await expect.poll(async () => (await lines()).length).toBe(1);
   const [l] = await lines();
   if (!l) throw new Error('no link');
-  const m = { x: c.x + (l.from.x + l.to.x) / 2, y: c.y + (l.from.y + l.to.y) / 2 };
+  const m = { x: c.x + l.mid.x, y: c.y + l.mid.y };
   await page.mouse.click(m.x, m.y);
   await page.waitForTimeout(500);
-  await page.mouse.click(m.x, m.y - 8);
+  // Where the label is now: selecting may have rerouted the line.
+  const [settled] = await lines();
+  if (!settled) throw new Error('no link');
+  await page.mouse.click(c.x + settled.mid.x, c.y + settled.mid.y - 8);
   const popover = page.getByTestId('link-popover');
   await expect(popover).toBeVisible();
   expect(posted.filter((op) => op.type === 'link.set')).toEqual([]);
@@ -816,4 +819,47 @@ test('an input changed mid-run: the output does not count, and the app says so',
       }, APP),
     )
     .toBeNull();
+});
+
+test('hovering an app lights its whole chain; other links recede', async ({ page }) => {
+  const NEXT = `${APP.slice(0, -1)}9`;
+  const OTHER = `${NOTE.slice(0, -1)}9`;
+  const link = (id: string, from: string, to: string, linkType: string, view?: string) => ({
+    id: `${FEED.slice(0, -2)}${id}`,
+    from: { itemId: from },
+    to: { itemId: to },
+    linkType,
+    ...(view ? { view } : {}),
+  });
+  await stubBoard(page, {
+    // No sandbox: the cards stay on the canvas, where hover is the board's.
+    mount: false,
+    extra: [
+      at(NEXT, 600, 0, 300, 200, { kind: 'app', title: 'Next', html: ECHO }),
+      at(OTHER, -300, 400, 200, 100, { kind: 'note', source: '# Aside' }),
+    ],
+    links: [
+      link('11', NOTE, APP, 'feeds', 'frontmatter'),
+      link('12', APP, NEXT, 'feeds', 'outputs'),
+      link('13', APP, LIST, 'updates'),
+      link('14', OTHER, LIST, 'comments'),
+    ],
+  });
+  await open(page);
+  type Drawn = { linkType: string; faded: boolean }[];
+  const drawn = () =>
+    page.evaluate(
+      () => (window as unknown as { __objects: { links(): Drawn } }).__objects.links() as Drawn,
+    );
+  await expect.poll(async () => (await drawn()).length).toBe(4);
+  expect(
+    (await drawn()).every((l) => !l.faded),
+    'nothing recedes at rest',
+  ).toBe(true);
+
+  const c = await centreOf(page, APP);
+  await page.mouse.move(c.x, c.y, { steps: 5 });
+  await expect
+    .poll(async () => (await drawn()).map((l) => `${l.linkType}${l.faded ? ' faded' : ''}`).sort())
+    .toEqual(['comments faded', 'feeds', 'feeds', 'updates']);
 });

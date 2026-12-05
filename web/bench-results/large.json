@@ -1,8 +1,8 @@
 {
   "name": "large",
   "expectedItems": 100000,
-  "navMs": 933,
-  "stats": "100,000 items · 36 candidates · 36 rendered · 0 aggregated · 6 selected · 670%",
+  "navMs": 641,
+  "stats": "100,000 items · 41 candidates · 41 rendered · 0 aggregated · 6 selected · 670%",
   "machine": {
     "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.6 Safari/537.36",
     "devicePixelRatio": 1,
@@ -18,66 +18,66 @@
   },
   "frameMsByPhase": {
     "idle": {
-      "count": 35,
+      "count": 36,
       "p50": 16.7,
-      "p95": 83.4,
-      "max": 100
+      "p95": 16.8,
+      "max": 16.8
     },
     "pan": {
-      "count": 191,
-      "p50": 33.3,
-      "p95": 83.4,
-      "max": 83.5
-    },
-    "zoom-out": {
-      "count": 104,
-      "p50": 16.7,
-      "p95": 33.4,
+      "count": 185,
+      "p50": 33.4,
+      "p95": 100,
       "max": 100.1
     },
+    "zoom-out": {
+      "count": 102,
+      "p50": 16.7,
+      "p95": 66.7,
+      "max": 100
+    },
     "zoom-in": {
-      "count": 100,
+      "count": 99,
       "p50": 16.7,
       "p95": 66.6,
       "max": 83.3
     },
     "drag": {
-      "count": 82,
+      "count": 119,
       "p50": 16.7,
       "p95": 16.8,
-      "max": 33.4
+      "max": 50
     }
   },
   "activeSetMs": {
-    "count": 266,
+    "count": 268,
     "p50": 0.2,
-    "p95": 0.9,
-    "max": 2.2
+    "p95": 0.8,
+    "max": 4.9
   },
   "nodes": {
-    "count": 266,
-    "p50": 292,
+    "count": 268,
+    "p50": 339,
     "p95": 500,
     "max": 500
   },
   "aggregated": {
-    "count": 266,
+    "count": 268,
     "p50": 0,
-    "p95": 7000,
-    "max": 7000
+    "p95": 10325,
+    "max": 10325
   },
   "decodedMb": {
-    "count": 266,
-    "p50": 14.57,
+    "count": 268,
+    "p50": 15.07,
     "p95": 16.7,
     "max": 16.7
   },
   "bitmaps": {
-    "count": 266,
-    "p50": 8,
+    "count": 268,
+    "p50": 10,
     "p95": 24,
     "max": 24
   },
   "bitmapFailures": 0,
-  "loadMs": 712.5
+  "loadMs": 396.5
 }

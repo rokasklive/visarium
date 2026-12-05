@@ -2489,6 +2489,39 @@ async fn the_overview_names_layout_problems_but_not_a_persons_own_overlaps() {
     );
 }
 
+#[tokio::test]
+async fn the_overview_measures_a_link_by_its_route_not_a_straight_line() {
+    let w = world().await;
+    // Three notes in a row: a straight line from the first to the last runs
+    // through the middle one, but the board routes the link over it.
+    let ids: Vec<uuid::Uuid> = (0..3).map(|_| uuid::Uuid::now_v7()).collect();
+    let ops: Vec<Value> = ids
+        .iter()
+        .enumerate()
+        .map(|(k, id)| note_op(*id, 10000.0 + 500.0 * k as f64, 9000.0, "Row.", None))
+        .collect();
+    apply_as(
+        &w.app,
+        &w.board,
+        &w.user,
+        serde_json::from_value(Value::Array(ops)).unwrap(),
+    )
+    .await;
+    let b = w.data().await;
+    let r = |id: &uuid::Uuid| b.item(&id.to_string()).unwrap().short_ref();
+    let (first, middle, last) = (r(&ids[0]), r(&ids[1]), r(&ids[2]));
+    w.ok(
+        "link",
+        json!({ "board": "Offline sync", "from": first, "to": last, "type": "depends-on" }),
+    )
+    .await;
+    let text = w.ok("board_read", json!({ "board": "Offline sync" })).await;
+    assert!(
+        !text.contains(&format!("{first} → {last} crosses")),
+        "routed over {middle}: {text}"
+    );
+}
+
 // --- canvas-polish ------------------------------------------------------------------
 
 #[tokio::test]

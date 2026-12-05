@@ -9,18 +9,23 @@ import { describe, expect, it } from 'vitest';
 import type { Layout } from './layout';
 import {
   anchorBox,
+  chainOf,
   defaultLinkType,
   distanceToSegment,
+  dragPath,
   elementAt,
   groupDrawing,
   groupLinks,
   type LinkGroup,
+  LinkRoutes,
+  labelBox,
   linkCounts,
   linkNear,
   linkPoints,
   nearestPoints,
   nextLinkType,
   segmentBetween,
+  tagAt,
 } from './links';
 import type { ObjectView } from './store';
 
@@ -96,6 +101,7 @@ describe('links', () => {
       {
         link,
         segment: s,
+        path: [s.from, s.to],
         from: { box: { minX: 0, minY: 0, maxX: 0, maxY: 0 }, broken: false },
         to: { box: { minX: 0, minY: 0, maxX: 0, maxY: 0 }, broken: false },
         count: 1,
@@ -221,5 +227,124 @@ describe('grouping and focus (canvas/links)', () => {
     expect(counts.get(note)).toBe(5);
     expect(counts.get(flowId)).toBe(6);
     expect(counts.get(other)).toBe(1);
+  });
+});
+
+describe('routed links (canvas/link-routing)', () => {
+  const box = (x: number, y: number, w = 120, h = 80) => ({
+    minX: x,
+    minY: y,
+    maxX: x + w,
+    maxY: y + h,
+  });
+  const link = {
+    id: asLinkId('l'),
+    from: { itemId: asItemId('a') },
+    to: { itemId: asItemId('b') },
+    linkType: 'feeds' as const,
+  };
+  const drawn = (path: { x: number; y: number }[]) => ({
+    link,
+    segment: { from: path[0] as never, to: path[path.length - 1] as never },
+    path,
+    from: { box: box(0, 0), broken: false },
+    to: { box: box(0, 0), broken: false },
+    count: 1,
+    faded: false,
+    labelled: false,
+  });
+
+  it('are hit along their curve, not the chord between their ends', () => {
+    // An arch: up from (0,0) over (50,-100) and down to (100,0).
+    const d = drawn([
+      { x: 0, y: 0 },
+      { x: 50, y: -100 },
+      { x: 100, y: 0 },
+    ]);
+    expect(linkNear([d], { x: 50, y: -98 }, 6)?.link.id).toBe('l');
+    expect(linkNear([d], { x: 50, y: 0 }, 6)).toBeUndefined();
+  });
+
+  it('put the label halfway along the curve', () => {
+    const d = drawn([
+      { x: 0, y: 0 },
+      { x: 0, y: -100 },
+      { x: 100, y: -100 },
+    ]);
+    const r = labelBox(d, 1);
+    expect((r.minX + r.maxX) / 2).toBeCloseTo(0);
+    expect(r.maxY).toBeCloseTo(-100);
+  });
+
+  it('keep a padded end pointing into its box, however far out', () => {
+    const p = dragPath(
+      { minX: 0, minY: 0, maxX: 100, maxY: 50 },
+      { minX: 300, minY: 0, maxX: 400, maxY: 50 },
+      0.1,
+    );
+    const tip = p[p.length - 1] as { x: number };
+    const back = p[p.length - 2] as { x: number };
+    expect(tip.x).toBeGreaterThan(back.x);
+  });
+
+  it('tag a data link where it enters, beside the arrowhead', () => {
+    const t = tagAt(
+      [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+      ],
+      'load',
+      1,
+    );
+    expect(t?.align).toBe('right');
+    expect(t?.rect.maxX).toBeLessThanOrEqual(100);
+  });
+
+  it('walk an app’s chain up and down, through apps only', () => {
+    const l = (
+      id: string,
+      from: string,
+      to: string,
+      linkType: 'feeds' | 'updates' | 'describes',
+    ) => ({
+      id: asLinkId(id),
+      from: { itemId: asItemId(from) },
+      to: { itemId: asItemId(to) },
+      linkType,
+    });
+    const links = [
+      l('1', 'n1', 'a1', 'feeds'),
+      l('2', 'a1', 'a5', 'feeds'),
+      l('3', 'a5', 'c1', 'updates'),
+      l('4', 'n9', 'n1', 'describes'),
+      l('5', 'n2', 'a9', 'feeds'),
+    ];
+    const isApp = (id: string) => id.startsWith('a');
+    const chain = chainOf(links, asItemId('a5'), isApp as never);
+    expect([...chain.links].sort()).toEqual(['1', '2', '3']);
+    expect(chain.items.has(asItemId('n9'))).toBe(false);
+  });
+
+  it('reroute only what a change reaches, and ease into the new path', () => {
+    const routes = new LinkRoutes();
+    const a = box(0, 0);
+    const b = box(600, 0);
+    const far = box(0, 2000);
+    const far2 = box(600, 2000);
+    const reqs = [
+      { id: 'near', fromItem: 'a', toItem: 'b', from: a, to: b },
+      { id: 'far', fromItem: 'c', toItem: 'd', from: far, to: far2 },
+    ];
+    routes.update(reqs, () => [a, b, far, far2], 0, 0);
+    const nearBefore = routes.path('near', 1, 0);
+    const farBefore = routes.path('far', 1, 0);
+    // A card lands between the far pair only.
+    routes.update(reqs, () => [a, b, far, far2, box(260, 1980, 120, 120)], 1000, 1);
+    expect(routes.path('near', 1, 2000)).toEqual(nearBefore);
+    const settled = routes.path('far', 1, 2000);
+    expect(settled).not.toEqual(farBefore);
+    expect(routes.easing(1050)).toBe(true);
+    expect(routes.path('far', 1, 1050)).not.toEqual(settled);
+    expect(routes.easing(1500)).toBe(false);
   });
 });

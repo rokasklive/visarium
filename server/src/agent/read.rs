@@ -685,11 +685,19 @@ fn layout_section(b: &BoardData) -> String {
         let (Some(from), Some(to)) = (b.item(&l.from_item), b.item(&l.to_item)) else {
             continue;
         };
-        let s = place::segment(
+        // The link as the board draws it: routed around every other item.
+        let others: Vec<Rect> = b
+            .items
+            .iter()
+            .filter(|i| i.id != from.id && i.id != to.id)
+            .map(Rect::of)
+            .collect();
+        let s = place::route(
             &place::anchor_box(from, l.from_element.as_deref()),
             &place::anchor_box(to, l.to_element.as_deref()),
+            &others,
         );
-        lengths.push(place::length(&s));
+        lengths.push(s.length);
         drawn.push((l, from, to, s));
     }
     lengths.sort_by(f64::total_cmp);
@@ -706,7 +714,7 @@ fn layout_section(b: &BoardData) -> String {
         let mut crossed: Vec<String> = b
             .items
             .iter()
-            .filter(|i| i.id != from.id && i.id != to.id && place::hits(&s, &Rect::of(i)))
+            .filter(|i| i.id != from.id && i.id != to.id && s.hits(&Rect::of(i)))
             .map(|i| i.short_ref())
             .collect();
         for g in &b.groups {
@@ -719,14 +727,11 @@ fn layout_section(b: &BoardData) -> String {
                 continue;
             }
             if let Some(r) = Rect::around(&members.iter().map(|m| Rect::of(m)).collect::<Vec<_>>())
-                && place::hits(
-                    &s,
-                    &Rect {
-                        w: r.w + 2.0 * pad,
-                        h: r.h + 2.0 * pad,
-                        ..r
-                    },
-                )
+                && s.hits(&Rect {
+                    w: r.w + 2.0 * pad,
+                    h: r.h + 2.0 * pad,
+                    ..r
+                })
             {
                 crossed.push(g.short_ref());
             }
@@ -737,7 +742,7 @@ fn layout_section(b: &BoardData) -> String {
                 format!("{label} crosses {}", crossed.join(", ")),
             ));
         }
-        let len = place::length(&s);
+        let len = s.length;
         if lengths.len() >= 3 && typical > 0.0 && len > 3.0 * typical {
             problems.push((
                 len,

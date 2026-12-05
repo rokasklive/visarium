@@ -65,6 +65,7 @@ type Hook = {
     broken: boolean;
     from: { x: number; y: number };
     to: { x: number; y: number };
+    mid: { x: number; y: number };
   }[];
   linkUi(): { hovered: string | null; selected: string | null };
   remote(body: unknown): void;
@@ -118,12 +119,10 @@ const links = (page: Page) =>
 const ui = (page: Page) =>
   page.evaluate(() => (window as unknown as { __objects: Hook }).__objects.linkUi());
 const ofType = (posted: Op[], type: string) => posted.filter((op) => op.type === type);
-const mid = (
-  l: { from: { x: number; y: number }; to: { x: number; y: number } },
-  c: { x: number; y: number },
-) => ({
-  x: c.x + (l.from.x + l.to.x) / 2,
-  y: c.y + (l.from.y + l.to.y) / 2,
+/** The screen point halfway along a drawn link's route, where its label sits. */
+const mid = (l: { mid: { x: number; y: number } }, c: { x: number; y: number }) => ({
+  x: c.x + l.mid.x,
+  y: c.y + l.mid.y,
 });
 
 test.beforeEach(async ({ page }) => {
@@ -244,7 +243,11 @@ test('a link is selected by a click, retyped from its label, removed with Delete
   // The label sits just above the line's midpoint. Paused, so the two clicks
   // are two clicks and not a double-click.
   await page.waitForTimeout(500);
-  await page.mouse.click(m.x, m.y - 8);
+  // Where the label is now: the line may have moved since, as the diagram laid out.
+  const [settled] = await links(page);
+  if (!settled) throw new Error('no line');
+  const l = mid(settled, c);
+  await page.mouse.click(l.x, l.y - 8);
   await expect.poll(() => ofType(posted, 'link.set').length).toBe(1);
   expect(ofType(posted, 'link.set')[0]).toMatchObject({ linkId: LINK, linkType: 'comments' });
 
