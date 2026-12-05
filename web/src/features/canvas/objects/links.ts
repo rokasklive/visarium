@@ -12,6 +12,7 @@ import {
   type CanvasItem,
   type CanvasItemContent,
   type CoarseRoute,
+  type Cubic,
   curveOf,
   directCubic,
   type ItemId,
@@ -445,9 +446,79 @@ export function linkNear(
   return best?.d;
 }
 
-/** The type label's box at a link's midpoint, for a click that cycles it. */
-export function labelBox(d: DrawnLink, zoom: number, text = linkPhrase(d.link)): Rect {
-  const m = polylineMiddle(d.path).at;
+/** Screen pixels from a link at which the pointer still means it, over empty board. */
+export const LINK_REACH_PX = 14;
+/** Screen pixels another link must be closer by to take the pointer from the one it is on. */
+export const LINK_STICK_PX = 6;
+
+/**
+ * The link the pointer means, of those within `reach` of `p`: the nearest,
+ * except that `current` keeps it while no other is closer by more than
+ * `stick`, so between two close links the highlight and label do not flicker.
+ */
+export function linkInReach(
+  links: readonly DrawnLink[],
+  p: Vec2,
+  reach: number,
+  stick: number,
+  current?: LinkId | null,
+): DrawnLink | undefined {
+  let best: { d: DrawnLink; distance: number } | undefined;
+  let mine: { d: DrawnLink; distance: number } | undefined;
+  for (const d of links) {
+    const distance = distanceToPath(p, d.path);
+    if (distance > reach) continue;
+    if (!best || distance < best.distance) best = { d, distance };
+    if (d.count === 1 && d.link.id === current) mine = { d, distance };
+  }
+  return mine && best && mine.distance <= best.distance + stick ? mine.d : best?.d;
+}
+
+/** How far along a polyline, 0 to 1 by length, its nearest point to `p` lies. */
+export function fractionNear(path: readonly Vec2[], p: Vec2): number {
+  let walked = 0;
+  let best = { distance: Number.POSITIVE_INFINITY, at: 0 };
+  for (let k = 1; k < path.length; k++) {
+    const a = path[k - 1] as Vec2;
+    const b = path[k] as Vec2;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    const t =
+      len === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len ** 2));
+    const distance = Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+    if (distance < best.distance) best = { distance, at: walked + t * len };
+    walked += len;
+  }
+  return walked === 0 ? 0.5 : best.at / walked;
+}
+
+/** The point `t` of the way along a polyline, by length. */
+export function pointAlong(path: readonly Vec2[], t: number): Vec2 {
+  let total = 0;
+  for (let k = 1; k < path.length; k++)
+    total += Math.hypot(
+      (path[k] as Vec2).x - (path[k - 1] as Vec2).x,
+      (path[k] as Vec2).y - (path[k - 1] as Vec2).y,
+    );
+  let left = total * Math.max(0, Math.min(1, t));
+  for (let k = 1; k < path.length; k++) {
+    const a = path[k - 1] as Vec2;
+    const b = path[k] as Vec2;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (left <= len && len > 0)
+      return { x: a.x + ((b.x - a.x) * left) / len, y: a.y + ((b.y - a.y) * left) / len };
+    left -= len;
+  }
+  return (path[path.length - 1] ?? { x: 0, y: 0 }) as Vec2;
+}
+
+/**
+ * The label's box on a link, for drawing it and for a click on it: halfway
+ * along, or `t` of the way where the pointer brought it (canvas/links).
+ */
+export function labelBox(d: DrawnLink, zoom: number, text = linkPhrase(d.link), t?: number): Rect {
+  const m = t === undefined ? polylineMiddle(d.path).at : pointAlong(d.path, t);
   const w = (text.length * 7 + 14) / zoom;
   const h = 18 / zoom;
   // A tag on the cable: centred on the line, which it interrupts.
@@ -463,8 +534,74 @@ export function distanceToPath(p: Vec2, path: readonly Vec2[]): number {
   return best;
 }
 
-/** How long a changed route takes to ease into its new path, ms. */
-export const ROUTE_EASE_MS = 180;
+/** How long a changed route takes to settle into its new path, ms. */
+export const ROUTE_EASE_MS = 420;
+
+/**
+ * A spring's step response at `t` of ROUTE_EASE_MS: 0 to 1, overshooting a
+ * little and settling, so a route lands with some weight rather than gliding.
+ */
+export function settle(t: number): number {
+  if (t >= 1) return 1;
+  const s = (t * ROUTE_EASE_MS) / 1000;
+  const w = 17;
+  const z = 0.62;
+  const wd = w * Math.sqrt(1 - z * z);
+  return 1 - Math.exp(-z * w * s) * (Math.cos(wd * s) + ((z * w) / wd) * Math.sin(wd * s));
+}
+
+/**
+ * Values that move like things with weight (canvas/link-motion): each one a
+ * spring chasing its target, stepped once per drawn frame. `still` snaps every
+ * value to its target, for people who asked their system for less motion.
+ */
+export class Springs {
+  #m = new Map<string, { x: number; v: number; seen: number }>();
+  #last = 0;
+  #frame = 0;
+  #dt = 0;
+  /** Some value has not reached its target yet: draw again next frame. */
+  moving = false;
+  constructor(readonly still = false) {}
+
+  /** Start a frame at `now`, ms. */
+  frame(now: number): void {
+    this.#dt = this.#last === 0 ? 0 : Math.min(1 / 30, Math.max(0, (now - this.#last) / 1000));
+    this.#last = now;
+    this.#frame++;
+    this.moving = false;
+    // Values no frame has asked for in a while are let go.
+    if (this.#frame % 120 === 0)
+      for (const [k, e] of this.#m) if (this.#frame - e.seen > 60) this.#m.delete(k);
+  }
+
+  /**
+   * `key`'s value this frame, chasing `target` with `stiffness` and `damping`
+   * (critically damped at damping = 2√stiffness; less sways). A new key starts
+   * at `from`, else at its target.
+   */
+  get(key: string, target: number, stiffness = 260, damping = 32, from = target): number {
+    if (this.still) return target;
+    let e = this.#m.get(key);
+    if (!e) {
+      e = { x: from, v: 0, seen: this.#frame };
+      this.#m.set(key, e);
+    }
+    e.seen = this.#frame;
+    const dt = this.#dt;
+    // Semi-implicit Euler, in two half steps so a stiff spring stays stable.
+    for (let k = 0; k < 2; k++) {
+      e.v += (stiffness * (target - e.x) - damping * e.v) * (dt / 2);
+      e.x += e.v * (dt / 2);
+    }
+    const scale = Math.max(1, Math.abs(target));
+    if (Math.abs(target - e.x) < 1e-3 * scale && Math.abs(e.v) < 1e-2 * scale) {
+      e.x = target;
+      e.v = 0;
+    } else this.moving = true;
+    return e.x;
+  }
+}
 /** Screen pixels between lanes of links sharing a gap. */
 const LANE_PX = 9;
 /** Screen pixels each end keeps off its box: the source's, the target's (room for the arrowhead). */
@@ -484,6 +621,15 @@ export class LinkRoutes {
   #zoom = 0;
   #paths = new Map<string, Vec2[]>();
   #ease = new Map<string, { from: Vec2[]; start: number }>();
+  /** Paths drawn outside routing (a dragged item's links), last frame: where a drop eases from. */
+  #held = new Map<string, Vec2[]>();
+  /** Snap instead of easing (reduced motion). */
+  still = false;
+
+  /** `path` is what was drawn for `id` this frame while it was not routed. */
+  hold(id: string, path: Vec2[]): void {
+    this.#held.set(id, path);
+  }
 
   /**
    * Route `reqs` among `obstacles`. `version` counts the document's changes:
@@ -514,11 +660,15 @@ export class LinkRoutes {
     this.#linkKeys = keys;
     this.#routes = routes;
     this.#paths = new Map();
-    // A route that changed eases from where it was drawn.
-    for (const [id, old] of before) {
+    // A route that changed eases from where it was drawn: its old route, or
+    // the curve it was drawn as while its item was dragged.
+    const was = new Map([...before].map(([id, p]) => [id, this.#drawn(id, p, now)]));
+    for (const [id, p] of this.#held) if (routes.has(id)) was.set(id, p);
+    this.#held = new Map([...this.#held].filter(([id]) => !routes.has(id)));
+    if (this.still) return;
+    for (const [id, old] of was) {
       const next = this.#path(id);
-      if (next && !samePath(old, next))
-        this.#ease.set(id, { from: resample(this.#drawn(id, old, now), 32), start: now });
+      if (next && !samePath(old, next)) this.#ease.set(id, { from: resample(old, 32), start: now });
     }
   }
 
@@ -553,7 +703,7 @@ export class LinkRoutes {
     if (!e) return p;
     const t = Math.min(1, (now - e.start) / ROUTE_EASE_MS);
     if (t >= 1) return p;
-    const k = t * t * (3 - 2 * t);
+    const k = settle(t);
     const n = e.from.length;
     const to = resample(p, n);
     return e.from.map((a, i) => {
@@ -563,11 +713,34 @@ export class LinkRoutes {
   }
 }
 
-/** A link of a dragged item: one gentle curve between its live boxes, not routed until the drop. */
-export function dragPath(from: Rect, to: Rect, zoom: number): Vec2[] {
+/**
+ * A link of a dragged item: one curve between its live boxes, not routed until
+ * the drop. `bend` may move its two control points (a cable's lag and sag,
+ * canvas/link-motion); the ends stay on the boxes.
+ */
+export function dragPath(from: Rect, to: Rect, zoom: number, bend?: (c: Cubic) => Cubic): Vec2[] {
   const p = portsOf(from, to);
-  const pts = p.overlap ? [p.from.at, p.to.at] : sampleCurve([directCubic(p.from, p.to)]);
-  return padEnds(pts, { ports: p }, zoom);
+  if (p.overlap) return padEnds([p.from.at, p.to.at], { ports: p }, zoom);
+  const c = directCubic(p.from, p.to);
+  return padEnds(sampleCurve([bend ? bend(c) : c], 24), { ports: p }, zoom);
+}
+
+/** How far a dragged link hangs: this much of its length, at most CABLE_SAG_MAX world units. */
+const CABLE_SAG = 0.14;
+const CABLE_SAG_MAX = 140;
+
+/**
+ * A dragged link as a cable: its control points hang a little below the
+ * line between its ends and chase where they should be on a soft spring, so
+ * the middle trails a moving end, swings, and settles.
+ */
+export function cable(springs: Springs, id: string, c: Cubic): Cubic {
+  const sag = Math.min(CABLE_SAG_MAX, CABLE_SAG * Math.hypot(c.p1.x - c.p0.x, c.p1.y - c.p0.y));
+  const chase = (name: string, at: Vec2): Vec2 => ({
+    x: springs.get(`cable:${id}:${name}x`, at.x, 90, 11),
+    y: springs.get(`cable:${id}:${name}y`, at.y + sag, 90, 11, at.y),
+  });
+  return { ...c, c1: chase('c1', c.c1), c2: chase('c2', c.c2) };
 }
 
 /** Each end a few screen pixels off its box, along its side's normal. */

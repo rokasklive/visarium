@@ -15,6 +15,7 @@ import {
   distanceToSegment,
   dragPath,
   elementAt,
+  fractionNear,
   groupDrawing,
   groupLinks,
   humanize,
@@ -22,12 +23,17 @@ import {
   LinkRoutes,
   labelBox,
   linkCounts,
+  linkInReach,
   linkNear,
   linkPhrase,
   linkPoints,
   nearestPoints,
   nextLinkType,
+  pointAlong,
+  ROUTE_EASE_MS,
+  Springs,
   segmentBetween,
+  settle,
   sourceColours,
   tagAt,
 } from './links';
@@ -379,5 +385,90 @@ describe('link words and colours (canvas/links)', () => {
       '2',
       '1',
     ]);
+  });
+});
+
+describe('a label slides to the pointer (canvas/links)', () => {
+  const path = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 },
+  ];
+  it('finds how far along the nearest point lies, and that point again', () => {
+    expect(fractionNear(path, { x: 25, y: 10 })).toBeCloseTo(0.125);
+    expect(fractionNear(path, { x: 130, y: 50 })).toBeCloseTo(0.75);
+    expect(pointAlong(path, 0.75)).toEqual({ x: 100, y: 50 });
+    expect(pointAlong(path, 2)).toEqual({ x: 100, y: 100 });
+  });
+});
+
+describe('which link the pointer means (canvas/links)', () => {
+  const drawn = (id: string, y: number) =>
+    ({
+      link: {
+        id: asLinkId(id),
+        from: { itemId: asItemId('a') },
+        to: { itemId: asItemId('b') },
+        linkType: 'describes',
+      },
+      count: 1,
+      path: [
+        { x: 0, y },
+        { x: 200, y },
+      ],
+    }) as unknown as Parameters<typeof linkInReach>[0][number];
+  const two = [drawn('top', 0), drawn('bottom', 20)];
+  it('reaches a link near the pointer, not only on it, and nothing past reach', () => {
+    expect(linkInReach(two, { x: 50, y: -12 }, 14, 6)?.link.id).toBe('top');
+    expect(linkInReach(two, { x: 50, y: -20 }, 14, 6)).toBeUndefined();
+  });
+  it('keeps the lit link against a neighbour only slightly closer', () => {
+    // 11 from top, 9 from bottom: bottom is nearer, but not by more than 6.
+    expect(linkInReach(two, { x: 50, y: 11 }, 14, 6)?.link.id).toBe('bottom');
+    expect(linkInReach(two, { x: 50, y: 11 }, 14, 6, asLinkId('top'))?.link.id).toBe('top');
+    // 17 from top, out of its reach: bottom takes it.
+    expect(linkInReach(two, { x: 50, y: 17 }, 14, 6, asLinkId('top'))?.link.id).toBe('bottom');
+  });
+});
+
+describe('links move with weight (canvas/link-motion)', () => {
+  const box = (x: number, y: number) => ({ minX: x, minY: y, maxX: x + 120, maxY: y + 80 });
+  it('a spring reaches its target and stops asking to be drawn; still ones snap', () => {
+    const s = new Springs();
+    let x = 0;
+    for (let t = 0; t <= 2000; t += 16) {
+      s.frame(t);
+      x = s.get('k', 10, 260, 32, 0);
+    }
+    expect(x).toBe(10);
+    expect(s.moving).toBe(false);
+    const still = new Springs(true);
+    still.frame(0);
+    expect(still.get('k', 10, 260, 32, 0)).toBe(10);
+  });
+  it('a reroute overshoots a little and lands', () => {
+    const peak = Math.max(...Array.from({ length: 50 }, (_, k) => settle(k / 50)));
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThan(1.15);
+    expect(settle(1)).toBe(1);
+  });
+  it('a dropped link eases from the shape it was dragged as, not its old route', () => {
+    const routes = new LinkRoutes();
+    const a = box(0, 0);
+    const b = box(600, 0);
+    const req = { id: 'l', fromItem: 'a', toItem: 'b', from: a, to: b };
+    routes.update([req], () => [a, b], 0, 0);
+    routes.path('l', 1, 0);
+    // Dragged: not routed, drawn as a curve far below.
+    routes.update([], () => [a, b], 10, 1);
+    const held = [
+      { x: 0, y: 900 },
+      { x: 600, y: 900 },
+    ];
+    routes.hold('l', held);
+    routes.update([req], () => [a, b], 20, 2);
+    const first = routes.path('l', 1, 20);
+    expect(first?.[0]?.y).toBeCloseTo(900);
+    expect(routes.path('l', 1, 20 + ROUTE_EASE_MS)?.[0]?.y).toBeLessThan(100);
   });
 });

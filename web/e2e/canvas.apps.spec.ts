@@ -554,6 +554,42 @@ test('dragging onto an app feeds it; from an app onto a checklist lets it update
   });
 });
 
+test("a feeds link's popup opens where its label was, near an end too", async ({ page }) => {
+  await stubBoard(page, {
+    links: [
+      {
+        id: FEED,
+        from: { itemId: NOTE },
+        to: { itemId: APP },
+        linkType: 'feeds',
+        view: 'frontmatter',
+      },
+    ],
+  });
+  const c = await open(page);
+  type P = { x: number; y: number };
+  type Drawn = { mid: P; early: P };
+  const lines = () =>
+    page.evaluate(() =>
+      (window as unknown as { __objects: { links(): Drawn[] } }).__objects.links(),
+    );
+  await expect.poll(async () => (await lines()).length).toBe(1);
+  await page.waitForTimeout(500);
+  const [l] = await lines();
+  if (!l) throw new Error('no link');
+  const near = { x: c.x + l.early.x, y: c.y + l.early.y };
+  const middle = { x: c.x + l.mid.x, y: c.y + l.mid.y };
+  await page.mouse.move(near.x, near.y);
+  await page.mouse.click(near.x, near.y);
+  await page.waitForTimeout(500);
+  await page.mouse.click(near.x, near.y);
+  const box = await page.getByTestId('link-popover').boundingBox();
+  if (!box) throw new Error('no popup');
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const to = (p: P) => Math.hypot(centre.x - p.x, centre.y - p.y);
+  expect(to(near)).toBeLessThan(to(middle));
+});
+
 test("a feeds link's label opens what it carries: view, field and name", async ({ page }) => {
   const { posted } = await stubBoard(page, {
     links: [

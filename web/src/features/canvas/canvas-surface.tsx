@@ -133,23 +133,29 @@ import {
   anchorAt,
   anchorBox,
   blockAt,
+  cable,
   chainOf,
   contains,
   type DrawnLink,
   dataLinkFor,
   defaultLinkType,
   dragPath,
+  fractionNear,
   groupDrawing,
   groupLinks,
   isTitle,
+  LINK_REACH_PX,
+  LINK_STICK_PX,
   LinkRoutes,
   labelBox,
   layoutBox,
   linkCounts,
-  linkNear,
+  linkInReach,
   linkPhrase,
   linkTag,
   nextLinkType,
+  pointAlong,
+  Springs,
   segmentBetween,
   sourceColours,
   tagAt,
@@ -448,6 +454,13 @@ export function CanvasSurface({
   linkPopoverRef.current = linkPopover;
   const [hoveredLink, setHoveredLink] = useState<LinkId | null>(null);
   /**
+   * Where a link's label sits, as a fraction of its length: under the pointer
+   * while it hovers the link, so a long link is handled where you are; kept
+   * once the link is selected, so a click on the line does not move it.
+   * Absent, halfway (canvas/links).
+   */
+  const labelSpots = useRef(new Map<LinkId, number>());
+  /**
    * The item under the pointer: its links come forward (canvas/links). A ref,
    * redrawing only the links, so crossing items never re-renders the surface.
    */
@@ -460,6 +473,13 @@ export function CanvasSurface({
   /** Every link as last drawn, for hit-testing: the shape draws from live positions. */
   const drawnLinks = useRef<DrawnLink[]>([]);
   const linkRoutes = useRef(new LinkRoutes());
+  /** Links move with some weight (canvas/link-motion), unless the system asks for less motion. */
+  const linkSprings = useRef<Springs | null>(null);
+  if (!linkSprings.current) {
+    const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    linkSprings.current = new Springs(still);
+    linkRoutes.current.still = still;
+  }
   /** Operations applied to the document so far: routes are kept until it moves. */
   const docChanges = useRef(0);
   const linkShape = useRef<Konva.Shape | null>(null);
@@ -510,6 +530,8 @@ export function CanvasSurface({
           to: d.segment.to,
           /** Where the line's middle, and its label, are drawn: halfway along its route. */
           mid: polylineMiddle(d.path).at,
+          /** A fifth of the way along, near its start. */
+          early: pointAlong(d.path, 0.2),
         })),
       linkUi: () => linkUi.current,
     };
@@ -1189,7 +1211,7 @@ export function CanvasSurface({
       const point = { minX: world.x, minY: world.y, maxX: world.x, maxY: world.y };
       if (doc.index.search(point).length > 0) return;
       // Nor a link: two quick clicks on one are a selection and a retype.
-      if (linkNear(drawnLinks.current, world, 8 / stage.scaleX())) return;
+      if (linkInReach(drawnLinks.current, world, LINK_REACH_PX / stage.scaleX(), 0)) return;
       startNewNote.current(world);
     };
     container.addEventListener('dblclick', onDblClick);
@@ -1202,9 +1224,13 @@ export function CanvasSurface({
     if (!container) return;
     const onMove = (event: PointerEvent) => {
       lastPointer.current = pointerIn(container, event);
+      // Links answer the pointer near them, not only on their line (hoverLinkAt).
+      const { camera: c, size: z } = view.current;
+      if (event.buttons === 0) hoverLinkRef.current(screenToWorld(c, z, lastPointer.current));
     };
     const onLeave = () => {
       lastPointer.current = null;
+      hoverLinkRef.current(null);
     };
     container.addEventListener('pointermove', onMove);
     container.addEventListener('pointerleave', onLeave);
@@ -1866,6 +1892,9 @@ export function CanvasSurface({
       setMarquee(null);
       if (!area) return;
       const dragged = area.maxX - area.minX > 1 || area.maxY - area.minY > 1;
+      // A click, not a drag, near a link is a click on it (LINK_REACH_PX).
+      const near = dragged ? undefined : pickLinkRef.current.linkAt({ x: area.minX, y: area.minY });
+      if (near) return pickLinkRef.current.pickLink(near);
       selectRef.current(dragged ? marqueeSelect(doc, area) : [], selectionMode(event));
     };
 
@@ -2039,7 +2068,9 @@ export function CanvasSurface({
     if (!at) return;
     // The selected link's label first: a click on it cycles the type (spec).
     const selected = drawnLinks.current.find((d) => d.link.id === selectedLink);
-    const label = selected ? labelBox(selected, camera.zoom) : undefined;
+    const label = selected
+      ? labelBox(selected, camera.zoom, undefined, labelSpots.current.get(selected.link.id))
+      : undefined;
     const onLabel =
       label !== undefined &&
       at.x >= label.minX &&
@@ -2053,8 +2084,42 @@ export function CanvasSurface({
       else commit({ type: 'link.set', linkId: l.id, linkType: nextLinkType(l.linkType) });
       return;
     }
-    const near = linkNear(drawnLinks.current, at, 8 / camera.zoom);
-    if (!near) return;
+    const near = linkAt(at);
+    if (near) pickLink(near);
+  };
+
+  /**
+   * The link under the pointer, asked on every move over the board: within
+   * LINK_REACH_PX over empty board, only on its line over an item (the item
+   * keeps the pointer there); the one already lit keeps it against a slightly
+   * closer neighbour (linkInReach). Its label slides to the pointer, unless
+   * the link is selected (labelSpots).
+   */
+  const linkAt = (at: Vec2) => {
+    const zoom = view.current.camera.zoom;
+    const point = { minX: at.x, minY: at.y, maxX: at.x, maxY: at.y };
+    const reach = (doc.index.search(point).length > 0 ? 8 : LINK_REACH_PX) / zoom;
+    return linkInReach(drawnLinks.current, at, reach, LINK_STICK_PX / zoom, linkUi.current.hovered);
+  };
+  const hoverLinkAt = (at: Vec2 | null) => {
+    const near = at ? linkAt(at) : undefined;
+    if (at && near && near.count === 1 && near.link.id !== linkUi.current.selected) {
+      labelSpots.current.set(near.link.id, fractionNear(near.path, at));
+      linkShape.current?.getLayer()?.batchDraw();
+    }
+    // Only a selected link's label stays where the pointer left it.
+    if (!near)
+      for (const id of labelSpots.current.keys())
+        if (id !== linkUi.current.selected) labelSpots.current.delete(id);
+    // On a grouped line this is its first link, which brings the group into focus and fans it out.
+    const id = near?.link.id ?? null;
+    if (id !== linkUi.current.hovered) setHoveredLink(id);
+  };
+  const hoverLinkRef = useRef(hoverLinkAt);
+  hoverLinkRef.current = hoverLinkAt;
+
+  /** Select what a click on a link means: the link, or for a grouped line its source. */
+  const pickLink = (near: DrawnLink) => {
     if (near.count > 1) {
       // A grouped line is one target: selecting its source fans it out.
       setSelectedLink(null);
@@ -2064,13 +2129,8 @@ export function CanvasSurface({
     setSelection([]);
     setSelectedLink(near.link.id);
   };
-
-  const onLinkHover = () => {
-    const at = stageRef.current?.getRelativePointerPosition();
-    const near = at ? linkNear(drawnLinks.current, at, 8 / camera.zoom) : undefined;
-    // On a grouped line this is its first link, which brings the group into focus and fans it out.
-    setHoveredLink(near?.link.id ?? null);
-  };
+  const pickLinkRef = useRef({ linkAt, pickLink });
+  pickLinkRef.current = { linkAt, pickLink };
 
   /** Where an item is right now: the dragged node's place while it moves, so lines follow. */
   const liveTransform = (item: CanvasItem): Transform => {
@@ -2181,10 +2241,16 @@ export function CanvasSurface({
         return item ? [whole(item)] : [];
       });
     };
+    const springs = linkSprings.current as Springs;
+    springs.frame(now);
     linkRoutes.current.update(requests, gather, now, docChanges.current);
     for (const { id, live, ...d } of pending) {
+      const routed = live ? undefined : linkRoutes.current.path(id, zoom, now);
+      // A dragged item's links hang and swing like cables; the drop eases from
+      // the shape they had (LinkRoutes.hold).
       const path =
-        (!live && linkRoutes.current.path(id, zoom, now)) || dragPath(d.from.box, d.to.box, zoom);
+        routed ?? dragPath(d.from.box, d.to.box, zoom, (cubic) => cable(springs, id, cubic));
+      if (!routed) linkRoutes.current.hold(id, path);
       list.push({
         ...d,
         path,
@@ -2192,8 +2258,6 @@ export function CanvasSurface({
       });
     }
     drawnLinks.current = list;
-    if (linkRoutes.current.easing(now))
-      requestAnimationFrame(() => linkShape.current?.getLayer()?.batchDraw());
     // A cable: the line over a ground-coloured casing, so crossing links stay
     // apart, and an arrowhead sized to the line.
     const arrow = (path: readonly { x: number; y: number }[], cased = false) => {
@@ -2279,29 +2343,31 @@ export function CanvasSurface({
     // Cables thicken a little as you zoom in, up to 1.6× at 160%.
     const girth = Math.min(1.6, Math.max(1, zoom)) / zoom;
     const tags: Rect[] = [];
-    const labels: { text: string; box: Rect; colour: string }[] = [];
+    const labels: { text: string; box: Rect; colour: string; alpha: number }[] = [];
     for (const d of [...list].sort((p, q) => Number(q.faded) - Number(p.faded))) {
       const hot = d.count === 1 && (d.link.id === hoveredLink || d.link.id === selectedLink);
       const broken = d.count === 1 && (d.from.broken || d.to.broken);
       const inFocus = d.count === 1 && focus.links.has(d.link.id);
-      const colour = broken
-        ? theme.frame
-        : d.faded
-          ? theme.linkFaded
-          : (colours.get(d.link.from.itemId) ?? theme.label);
-      c.globalAlpha = d.faded ? 0.35 : 1;
+      const colour = broken ? theme.frame : (colours.get(d.link.from.itemId) ?? theme.label);
+      // Thickness and fade ease to where focus puts them (canvas/link-motion).
+      const key = `${d.link.id}|${d.count}`;
+      const alpha = springs.get(`alpha:${key}`, d.faded ? 0.3 : 1);
+      const width = springs.get(
+        `width:${key}`,
+        d.link.id === selectedLink && d.count === 1 ? 4.5 : hot ? 4 : inFocus ? 3.5 : 2.5,
+      );
+      c.globalAlpha = alpha;
       c.strokeStyle = colour;
       c.fillStyle = colour;
-      c.lineWidth =
-        (d.link.id === selectedLink && d.count === 1 ? 4.5 : hot ? 4 : inFocus ? 3.5 : 2.5) * girth;
+      c.lineWidth = width * girth;
       c.setLineDash(broken ? [5 / zoom, 4 / zoom] : []);
-      arrow(d.path, !d.faded);
+      arrow(d.path, alpha > 0.6);
       c.setLineDash([]);
       c.globalAlpha = 1;
       if (d.count > 1) {
         // Where the label would be: how many links this line stands for.
         const text = `×${d.count}`;
-        labels.push({ text, box: labelBox(d, zoom, text), colour });
+        labels.push({ text, box: labelBox(d, zoom, text), colour, alpha });
         continue;
       }
       if (hot) {
@@ -2310,27 +2376,45 @@ export function CanvasSurface({
         outline(d.from.box);
         outline(d.to.box);
       }
-      if (hot || d.labelled || inFocus) {
+      // The label glides along the line to where the pointer brought it, and
+      // back to the middle; it fades in and out rather than popping.
+      const wanted = hot || d.labelled || inFocus;
+      const spot = springs.get(
+        `spot:${d.link.id}`,
+        (hot ? labelSpots.current.get(d.link.id) : undefined) ?? 0.5,
+        320,
+        34,
+      );
+      const shown = springs.get(`label:${d.link.id}`, wanted ? 1 : 0, 400, 40, 0);
+      if (shown > 0.02) {
         const text = broken ? `broken · ${linkPhrase(d.link)}` : linkPhrase(d.link);
-        const box = labelBox(d, zoom, text);
+        const box = labelBox(d, zoom, text, spot);
         // A chain's labels give way to each other; the hovered link's never does.
         if (hot || !tags.some((t) => rectsIntersect(t, box))) {
           tags.push(box);
-          labels.push({ text, box, colour });
+          labels.push({ text, box, colour, alpha: shown });
         }
-      } else if (d.link.linkType === 'feeds' && !d.faded) {
+      }
+      if (!wanted && d.link.linkType === 'feeds' && !d.faded) {
         // At rest a data link names the input it feeds, where it enters.
         const tag = linkTag(d.link);
         const box = tagAt(d.path, tag, zoom);
         if (tag && box && !tags.some((t) => rectsIntersect(t, box.rect))) {
           tags.push(box.rect);
-          labels.push({ text: tag, box: box.rect, colour });
+          labels.push({ text: tag, box: box.rect, colour, alpha: 1 });
         }
       }
     }
     // Tags over every cable, so no line runs through one.
-    for (const l of labels) pill(l.text, l.box, l.colour);
+    for (const l of labels) {
+      c.globalAlpha = l.alpha;
+      pill(l.text, l.box, l.colour);
+    }
+    c.globalAlpha = 1;
     c.textAlign = 'center';
+    // Something is still on its way: draw again next frame.
+    if (springs.moving || linkRoutes.current.easing(now))
+      requestAnimationFrame(() => linkShape.current?.getLayer()?.batchDraw());
     // With links on focus only, each item says how many it has, so none looks unlinked.
     if (linksOnFocus) {
       c.textAlign = 'right';
@@ -3080,7 +3164,12 @@ export function CanvasSurface({
                 // The selected link's label is clickable too: it cycles the type.
                 const selected = drawnLinks.current.find((d) => d.link.id === selectedLink);
                 if (selected) {
-                  const r = labelBox(selected, camera.zoom);
+                  const r = labelBox(
+                    selected,
+                    camera.zoom,
+                    undefined,
+                    labelSpots.current.get(selected.link.id),
+                  );
                   ctx.beginPath();
                   ctx.rect(r.minX, r.minY, r.maxX - r.minX, r.maxY - r.minY);
                   ctx.fillShape(shape);
@@ -3092,8 +3181,6 @@ export function CanvasSurface({
               perfectDrawEnabled={false}
               onClick={onLinkClick}
               onTap={onLinkClick}
-              onMouseMove={onLinkHover}
-              onMouseLeave={() => setHoveredLink(null)}
             />
             {remoteMarks.map((mark) => (
               <KonvaRect
@@ -3222,7 +3309,9 @@ export function CanvasSurface({
         {(() => {
           const d = drawnLinks.current.find((x) => x.link.id === linkPopover);
           if (!d || linkPopover !== selectedLink || readOnly || !boardId) return null;
-          const m = polylineMiddle(d.path).at;
+          // Where its label is: the pointer may have brought it near an end.
+          const spot = labelSpots.current.get(d.link.id);
+          const m = spot === undefined ? polylineMiddle(d.path).at : pointAlong(d.path, spot);
           return (
             <LinkPopover
               key={d.link.id}

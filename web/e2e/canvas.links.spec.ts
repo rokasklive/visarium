@@ -66,6 +66,7 @@ type Hook = {
     from: { x: number; y: number };
     to: { x: number; y: number };
     mid: { x: number; y: number };
+    early: { x: number; y: number };
   }[];
   linkUi(): { hovered: string | null; selected: string | null };
   remote(body: unknown): void;
@@ -262,6 +263,62 @@ test('a link is selected by a click, retyped from its label, removed with Delete
     to: { element: 'Pay' },
   });
   await expect.poll(async () => (await links(page)).length).toBe(1);
+});
+
+test('a link’s label comes to the pointer along the line, and stays once the link is selected', async ({
+  page,
+}) => {
+  const posted = await stubBoard(page, [
+    {
+      id: LINK,
+      from: { itemId: NOTE, element: null },
+      to: { itemId: FLOW, element: 'Pay' },
+      linkType: 'describes',
+    },
+  ]);
+  const c = await open(page);
+  await expect.poll(async () => (await links(page)).length).toBe(1);
+  // Let the diagram lay out, so the line is where it stays.
+  await page.waitForTimeout(500);
+  const [line] = await links(page);
+  if (!line) throw new Error('no line');
+  const near = { x: c.x + line.early.x, y: c.y + line.early.y };
+
+  // Near one end, far from the middle: select the link there, then its label is right there.
+  await page.mouse.move(near.x, near.y);
+  await page.mouse.click(near.x, near.y);
+  await expect.poll(async () => (await ui(page)).selected).toBe(LINK);
+  await page.waitForTimeout(500);
+  await page.mouse.click(near.x, near.y);
+  await expect.poll(() => ofType(posted, 'link.set').length).toBe(1);
+  expect(ofType(posted, 'link.set')[0]).toMatchObject({ linkId: LINK, linkType: 'comments' });
+});
+
+test('a link answers the pointer near it, not only on its line', async ({ page }) => {
+  await stubBoard(page, [
+    {
+      id: LINK,
+      from: { itemId: NOTE, element: null },
+      to: { itemId: FLOW, element: 'Pay' },
+      linkType: 'describes',
+    },
+  ]);
+  const c = await open(page);
+  await expect.poll(async () => (await links(page)).length).toBe(1);
+  await page.waitForTimeout(500);
+  const [line] = await links(page);
+  if (!line) throw new Error('no line');
+  // Ten pixels off the line's middle, square to it.
+  const dx = line.to.x - line.from.x;
+  const dy = line.to.y - line.from.y;
+  const len = Math.hypot(dx, dy);
+  const m = mid(line, c);
+  const off = { x: m.x - (dy / len) * 10, y: m.y + (dx / len) * 10 };
+
+  await page.mouse.move(off.x, off.y);
+  await expect.poll(async () => (await ui(page)).hovered).toBe(LINK);
+  await page.mouse.click(off.x, off.y);
+  await expect.poll(async () => (await ui(page)).selected).toBe(LINK);
 });
 
 test('deleting an item takes its links, and one undo brings both back', async ({ page }) => {
