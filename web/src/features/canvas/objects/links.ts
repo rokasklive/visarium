@@ -28,8 +28,9 @@ import {
   ROUTE_CELL,
   type RoutedLink,
   type RouteRequest,
+  type RouteResult,
   resample,
-  routeAll,
+  routeAllSteps,
   SEMANTIC_LINK_TYPES,
   sampleCurve,
   spreadPorts,
@@ -626,14 +627,26 @@ const LANE_PX = 9;
 const PAD_FROM = 4;
 const PAD_TO = 6;
 
+/** Zoom steps per doubling that link curves are built for (`path`). */
+const ZOOM_STEPS = 8;
+
+/** Routing time per frame: a board's first routing is spread over frames. */
+const ROUTE_SLICE_MS = 8;
+
+interface RouteJob {
+  readonly steps: Generator<ReadonlyMap<string, CoarseRoute>, RouteResult, void>;
+  /** Coarse routes found so far: kept if the job is replaced. */
+  partial: ReadonlyMap<string, CoarseRoute>;
+  readonly keys: ReadonlyMap<string, string>;
+  /** The latest ends, which may have moved within their cells since the job began. */
+  placed: ReadonlyMap<string, Ports>;
+}
+
 /**
  * The board's link routes (canvas/link-routing): routed together, kept while
  * nothing they depend on changes, rerouted only where a change reaches, and
  * eased from their old path into their new one.
  */
-/** Zoom steps per doubling that link curves are built for (`path`). */
-const ZOOM_STEPS = 8;
-
 export class LinkRoutes {
   #key = '';
   /** `#key` with every box to the half cell: what the routes themselves depend on. */
@@ -646,6 +659,7 @@ export class LinkRoutes {
   #ease = new Map<string, { from: Vec2[]; start: number }>();
   /** Paths drawn outside routing (a dragged item's links), last frame: where a drop eases from. */
   #held = new Map<string, Vec2[]>();
+  #job: RouteJob | undefined;
   /** Snap instead of easing (reduced motion). */
   still = false;
 
@@ -666,30 +680,71 @@ export class LinkRoutes {
     version: number,
   ): void {
     const key = `${version}|${reqs.map((r) => `${r.id}:${rk(r.from)}>${rk(r.to)}`).join(';')}`;
-    if (key === this.#key) return;
+    if (key === this.#key) {
+      this.#pump(now);
+      return;
+    }
     this.#key = key;
     const placed = spreadPorts(reqs);
     // A card settling into its first layout moves its box a few units without
     // the document changing. While no box crosses a half cell, the grid every
-    // route was found on is the same: move the ends, route nothing.
+    // route was found on is the same: move the ends, route nothing. Routing
+    // under way goes on, and takes the latest ends when it is done.
     const cellKey = `${version}|${reqs.map((r) => `${r.id}:${hk(r.from)}>${hk(r.to)}`).join(';')}`;
-    if (cellKey === this.#cellKey && this.#moveEnds(placed)) return;
+    if (cellKey === this.#cellKey) {
+      if (this.#job) {
+        this.#job.placed = placed;
+        this.#pump(now);
+        return;
+      }
+      if (this.#moveEnds(placed)) return;
+    }
     this.#cellKey = cellKey;
     const obstacles = gather();
     const keep = new Map<string, CoarseRoute>();
     const keys = new Map<string, string>();
+    const job = this.#job;
     for (const r of reqs) {
       const k = linkKey(r, obstacles);
       keys.set(r.id, k);
-      const old = this.#coarse.get(r.id);
+      // A route the unfinished routing already found counts like a finished one.
+      const found = job?.partial.get(r.id);
+      const old = found ?? this.#coarse.get(r.id);
+      const oldKey = found ? job?.keys.get(r.id) : this.#linkKeys.get(r.id);
       const p = placed.get(r.id);
-      if (old && p && this.#linkKeys.get(r.id) === k && sameCells(old.ports, p))
-        keep.set(r.id, withEnds(old, p));
+      if (old && p && oldKey === k && sameCells(old.ports, p)) keep.set(r.id, withEnds(old, p));
     }
+    this.#job = { steps: routeAllSteps(reqs, obstacles, keep), partial: keep, keys, placed };
+    this.#pump(now);
+  }
+
+  /**
+   * Route for one slice of this frame. Until the routing is done, the links
+   * keep what they had: their old routes, or the curve an unrouted link is
+   * drawn as (held, so it eases from there into its route).
+   */
+  #pump(now: number): void {
+    const job = this.#job;
+    if (!job) return;
+    const end = performance.now() + ROUTE_SLICE_MS;
+    for (;;) {
+      const s = job.steps.next();
+      if (s.done) {
+        this.#job = undefined;
+        this.#apply(s.value, job.keys, now);
+        // Ends that left their cells meanwhile: route again next frame.
+        if (!this.#moveEnds(job.placed)) this.#key = this.#cellKey = '';
+        return;
+      }
+      job.partial = s.value;
+      if (performance.now() >= end) return;
+    }
+  }
+
+  #apply({ routes, coarse }: RouteResult, keys: ReadonlyMap<string, string>, now: number): void {
     const before = this.#paths;
-    const { routes, coarse } = routeAll(reqs, obstacles, keep);
     this.#coarse = coarse;
-    this.#linkKeys = keys;
+    this.#linkKeys = new Map(keys);
     this.#routes = routes;
     this.#paths = new Map();
     // A route that changed eases from where it was drawn: its old route, or
@@ -738,10 +793,10 @@ export class LinkRoutes {
     return p ? this.#drawn(id, p, now) : undefined;
   }
 
-  /** Whether some route is still easing: draw again next frame. */
+  /** Whether some route is still easing, or still being routed: draw again next frame. */
   easing(now: number): boolean {
     for (const [id, e] of this.#ease) if (now - e.start >= ROUTE_EASE_MS) this.#ease.delete(id);
-    return this.#ease.size > 0;
+    return this.#ease.size > 0 || this.#job !== undefined;
   }
 
   #path(id: string): Vec2[] | undefined {

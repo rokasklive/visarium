@@ -7,7 +7,7 @@ import {
   type Link,
   type Vec2,
 } from '@visarium/canvas-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Layout } from './layout';
 import {
   anchorBox,
@@ -381,6 +381,33 @@ describe('routed links (canvas/link-routing)', () => {
     expect(routes.easing(10)).toBe(false);
     expect((after[0] as Vec2).x).toBeCloseTo((before[0] as Vec2).x - 3);
     expect(after.length).toBe(before.length);
+  });
+
+  it('routes a board over several frames when one frame cannot hold it', () => {
+    // Each read of the clock is a whole slice later: one search per frame.
+    let t = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (t += 100));
+    try {
+      const routes = new LinkRoutes();
+      const a = box(0, 0);
+      const b = box(600, 0);
+      const c = box(0, 400);
+      const wall = box(300, -60, 60, 600);
+      const reqs = [
+        { id: 'l1', fromItem: 'a', toItem: 'b', from: a, to: b },
+        { id: 'l2', fromItem: 'c', toItem: 'b', from: c, to: b },
+      ];
+      const gather = () => [a, b, c, wall];
+      routes.update(reqs, gather, 0, 0);
+      expect(routes.path('l1', 1, 0) ?? routes.path('l2', 1, 0)).toBeUndefined();
+      expect(routes.easing(0)).toBe(true);
+      for (let f = 1; f < 5; f++) routes.update(reqs, gather, f * 16, 0);
+      expect(routes.path('l1', 1, 80)).toBeDefined();
+      expect(routes.path('l2', 1, 80)).toBeDefined();
+      expect(routes.easing(80)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

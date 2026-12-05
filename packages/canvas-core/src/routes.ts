@@ -426,7 +426,29 @@ export function routeAll(
   reqs: readonly RouteRequest[],
   obstacles: readonly Rect[],
   keep: ReadonlyMap<string, CoarseRoute> = new Map(),
-): { routes: Map<string, RoutedLink>; coarse: Map<string, CoarseRoute> } {
+): RouteResult {
+  const steps = routeAllSteps(reqs, obstacles, keep);
+  for (;;) {
+    const s = steps.next();
+    if (s.done) return s.value;
+  }
+}
+
+export interface RouteResult {
+  readonly routes: Map<string, RoutedLink>;
+  readonly coarse: Map<string, CoarseRoute>;
+}
+
+/**
+ * `routeAll`, one link at a time: it pauses after each search, handing back
+ * the coarse routes found so far, so a caller can spread a board's routing
+ * over frames. Run to the end, it returns exactly what `routeAll` does.
+ */
+export function* routeAllSteps(
+  reqs: readonly RouteRequest[],
+  obstacles: readonly Rect[],
+  keep: ReadonlyMap<string, CoarseRoute> = new Map(),
+): Generator<ReadonlyMap<string, CoarseRoute>, RouteResult, void> {
   const placed = spreadPorts(reqs);
   const byId = new Map(reqs.map((r) => [r.id, r]));
   const usage = new Map<string, Set<string>>();
@@ -478,6 +500,7 @@ export function routeAll(
     });
     coarse.set(r.id, c);
     use(r.id, c.cells);
+    yield coarse;
   }
   const routes = new Map<string, RoutedLink>();
   for (const r of reqs) {
