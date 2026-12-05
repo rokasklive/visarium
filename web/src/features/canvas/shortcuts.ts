@@ -1,3 +1,5 @@
+import { ACTION_KEYS, type ActionKey, type ActionKeyId, LEGEND_ACTIONS } from './action-keys';
+
 /**
  * Every canvas shortcut, in the order the legend shows them (canvas/shortcut-legend).
  *
@@ -17,16 +19,17 @@ export interface Shortcut {
   readonly handles: string;
 }
 
-export const SHORTCUTS: readonly Shortcut[] = [
+/** Keys and gestures that belong to the board rather than to an act on a selection. */
+const BOARD_SHORTCUTS: readonly Shortcut[] = [
   { keys: ['Space'], label: 'Search', handles: 'spaceTap' },
   { keys: ['Mod', 'F'], label: 'Search', handles: "key.toLowerCase() === 'f'" },
   { keys: ['Space', 'drag'], label: 'Pan', handles: 'spaceHeld.current = true' },
-  { keys: ['F'], label: 'Frame selection or board', handles: 'frameView()' },
   { keys: ['Shift', 'T'], label: 'Tidy selection or board', handles: 'void tidy()' },
   { keys: ['P'], label: 'Pause GIFs', handles: "key.toLowerCase() === 'p'" },
-  { keys: ['L'], label: 'Links on focus', handles: "key.toLowerCase() === 'l'" },
+  { keys: ['+', '−'], label: 'Zoom in, out', handles: "event.key === '+'" },
+  { keys: ['0'], label: 'Zoom to 100%', handles: "event.key === '0' && selection.size === 0" },
+  { keys: ['?'], label: 'Hide this legend', handles: "event.key === '?'" },
   { keys: ['Mod', 'Z'], label: 'Undo', needsEdit: true, handles: "key.toLowerCase() === 'z'" },
-  { keys: ['Mod', 'A'], label: 'Select all', handles: "key.toLowerCase() === 'a'" },
   { keys: ['Esc'], label: 'Deselect', handles: "key === 'Escape'" },
   // Pointer gestures, not keys, but undiscoverable otherwise. A key with a
   // space in it is shown as words, not a keycap.
@@ -36,6 +39,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
     needsEdit: true,
     handles: 'startNewNote.current(world)',
   },
+  { keys: ['Right click'], label: 'Menu', handles: 'openMenuAt(' },
+  { keys: ['Alt + drag'], label: 'Link', needsEdit: true, handles: 'startLink(item' },
   // A click selects the whole group.
   {
     keys: ['Hold click + drag'],
@@ -43,51 +48,29 @@ export const SHORTCUTS: readonly Shortcut[] = [
     needsEdit: true,
     handles: 'holdToPick(',
   },
-  {
-    keys: ['Mod', 'D'],
-    label: 'Duplicate',
-    needsSelection: true,
-    needsEdit: true,
-    handles: "key.toLowerCase() === 'd'",
-  },
-  {
-    keys: ['Mod', 'C'],
-    label: 'Copy image',
-    needsSelection: true,
-    handles: "mod && event.key.toLowerCase() === 'c'",
-  },
-  {
-    keys: ['Del'],
-    label: 'Delete',
-    needsSelection: true,
-    needsEdit: true,
-    handles: "event.key === 'Delete'",
-  },
-  {
-    keys: ['0–9'],
-    label: 'Opacity',
-    needsSelection: true,
-    needsEdit: true,
-    handles: 'DIGITS[event.key]',
-  },
-  {
-    keys: ['⇧', 'H/V'],
-    label: 'Flip',
-    needsSelection: true,
-    needsEdit: true,
-    handles: 'FLIP_KEYS[',
-  },
-  {
-    keys: ['C'],
-    label: 'Crop image',
-    needsSelection: true,
-    needsEdit: true,
-    handles: "!mod && !event.altKey && event.key.toLowerCase() === 'c'",
-  },
-  { keys: ['F2'], label: 'Label group', needsSelection: true, needsEdit: true, handles: "'F2'" },
-  { keys: ['F4'], label: 'Frame group', needsSelection: true, needsEdit: true, handles: "'F4'" },
-  { keys: ['←↑→↓'], label: 'Nudge', needsSelection: true, needsEdit: true, handles: 'NUDGES[' },
 ];
+
+/**
+ * Every canvas shortcut, in the order the legend shows them: the board's own,
+ * then the acts' keys from the one table the menu and toolbar also read.
+ */
+export const SHORTCUTS: readonly Shortcut[] = [
+  ...BOARD_SHORTCUTS.slice(0, 3),
+  ...(['fit', 'showLinks'] as const).map(fromAction),
+  ...BOARD_SHORTCUTS.slice(3),
+  ...LEGEND_ACTIONS.map(fromAction),
+];
+
+function fromAction(id: ActionKeyId): Shortcut {
+  const a: ActionKey = ACTION_KEYS[id];
+  return {
+    keys: a.legendKeys ?? a.keys,
+    label: a.legend ?? id,
+    handles: a.handles,
+    ...(a.needsSelection ? { needsSelection: true } : {}),
+    ...(a.needsEdit ? { needsEdit: true } : {}),
+  };
+}
 
 /** Whether this is a Mac, where the modifier is ⌘ rather than Ctrl. */
 export function isMac(): boolean {

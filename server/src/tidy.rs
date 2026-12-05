@@ -81,7 +81,11 @@ pub fn score(items: &[ItemRow], links: &[LinkRow], at: &HashMap<String, (f64, f6
         .iter()
         .map(|i| {
             let (x, y) = centre(i);
-            Rect { x, y, ..Rect::of(i) }
+            Rect {
+                x,
+                y,
+                ..Rect::of(i)
+            }
         })
         .collect();
     let mut overlaps = 0;
@@ -190,7 +194,8 @@ pub fn tidy(items: &[ItemRow], links: &[LinkRow], scope: &HashSet<String>) -> Pl
             "checklist" => true,
             _ => continue,
         };
-        if degree.get(i.id.as_str()).copied().unwrap_or(0) > MAX_SATELLITE_LINKS + usize::from(below)
+        if degree.get(i.id.as_str()).copied().unwrap_or(0)
+            > MAX_SATELLITE_LINKS + usize::from(below)
         {
             continue;
         }
@@ -206,7 +211,8 @@ pub fn tidy(items: &[ItemRow], links: &[LinkRow], scope: &HashSet<String>) -> Pl
             .filter(|(h, _)| *h != n && nodes[*h].item.group_id == i.group_id)
             .max_by(|(a, _), (b, _)| {
                 let d = |h: &usize| degree.get(nodes[*h].item.id.as_str()).copied().unwrap_or(0);
-                d(a).cmp(&d(b)).then(nodes[*b].item.id.cmp(&nodes[*a].item.id))
+                d(a).cmp(&d(b))
+                    .then(nodes[*b].item.id.cmp(&nodes[*a].item.id))
             });
         if let Some((h, element)) = host {
             sat.insert(n, (h, element, below));
@@ -274,7 +280,11 @@ pub fn tidy(items: &[ItemRow], links: &[LinkRow], scope: &HashSet<String>) -> Pl
             for &(n, level) in col {
                 let r = nodes[n].rect;
                 y = y.max(level - r.h / 2.0);
-                let x = if x_of { hx + host.rect.w + GAP } else { lw - r.w };
+                let x = if x_of {
+                    hx + host.rect.w + GAP
+                } else {
+                    lw - r.w
+                };
                 local.push((n, x, y));
                 y += r.h + GAP;
             }
@@ -350,7 +360,9 @@ pub fn tidy(items: &[ItemRow], links: &[LinkRow], scope: &HashSet<String>) -> Pl
                 .map(|b| (blocks[*b].w + GAP) * (blocks[*b].h + GAP))
                 .sum();
             let widest = bs.iter().map(|b| blocks[*b].w).fold(0.0, f64::max);
-            let cols = ((area * 1.6).sqrt() / (widest + GAP)).round().clamp(1.0, bs.len() as f64) as usize;
+            let cols = ((area * 1.6).sqrt() / (widest + GAP))
+                .round()
+                .clamp(1.0, bs.len() as f64) as usize;
             let mut heights = vec![0.0_f64; cols];
             let mut offsets = vec![];
             for &b in bs {
@@ -386,7 +398,8 @@ pub fn tidy(items: &[ItemRow], links: &[LinkRow], scope: &HashSet<String>) -> Pl
     }
     let mut pulls: HashMap<(usize, usize), f64> = HashMap::new();
     for l in links {
-        let (Some(&f), Some(&t)) = (at.get(l.from_item.as_str()), at.get(l.to_item.as_str())) else {
+        let (Some(&f), Some(&t)) = (at.get(l.from_item.as_str()), at.get(l.to_item.as_str()))
+        else {
             continue;
         };
         let (a, b) = (unit_of_node[f], unit_of_node[t]);
@@ -395,7 +408,7 @@ pub fn tidy(items: &[ItemRow], links: &[LinkRow], scope: &HashSet<String>) -> Pl
         }
     }
     let mut pulls: Vec<((usize, usize), f64)> = pulls.into_iter().collect();
-    pulls.sort_by(|a, b| a.0.cmp(&b.0));
+    pulls.sort_by_key(|p| p.0);
     let rect = |u: &Unit| Rect {
         x: u.at.0,
         y: u.at.1,
@@ -430,7 +443,8 @@ pub fn tidy(items: &[ItemRow], links: &[LinkRow], scope: &HashSet<String>) -> Pl
             let (pa, pb) = (packed[a].at, packed[b].at);
             let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
             let d = dx.hypot(dy).max(1.0);
-            let rest = (packed[a].w.max(packed[a].h) + packed[b].w.max(packed[b].h)) / 2.0 + 3.0 * GAP;
+            let rest =
+                (packed[a].w.max(packed[a].h) + packed[b].w.max(packed[b].h)) / 2.0 + 3.0 * GAP;
             if d > rest {
                 let k = (d - rest) / d * 0.08 * weight.min(4.0) / 2.0;
                 packed[a].at = (pa.0 + dx * k, pa.1 + dy * k);
@@ -438,7 +452,10 @@ pub fn tidy(items: &[ItemRow], links: &[LinkRow], scope: &HashSet<String>) -> Pl
             }
         }
         for u in &mut packed {
-            u.at = (u.at.0 + (u.home.0 - u.at.0) * 0.05, u.at.1 + (u.home.1 - u.at.1) * 0.05);
+            u.at = (
+                u.at.0 + (u.home.0 - u.at.0) * 0.05,
+                u.at.1 + (u.home.1 - u.at.1) * 0.05,
+            );
         }
         separate(&mut packed);
     }
@@ -475,7 +492,13 @@ pub fn tidy(items: &[ItemRow], links: &[LinkRow], scope: &HashSet<String>) -> Pl
         let others: Vec<Rect> = taken
             .iter()
             .copied()
-            .chain(placed.iter().enumerate().filter(|(v, _)| *v != u).map(|(_, p)| *p))
+            .chain(
+                placed
+                    .iter()
+                    .enumerate()
+                    .filter(|(v, _)| *v != u)
+                    .map(|(_, p)| *p),
+            )
             .collect();
         if others.iter().any(|o| r.overlaps(o, GAP / 2.0)) {
             r = place::place(r, Side::Near, (r.w, r.h), &others);
@@ -603,7 +626,11 @@ mod tests {
         assert_eq!(plan.before.overlaps, 1);
         assert_eq!(plan.after.overlaps, 0, "{:?}", plan.after);
         assert_eq!(plan.docked.len(), 3);
-        assert!(plan.after.median_link < 100.0, "docked notes sit beside: {:?}", plan.after);
+        assert!(
+            plan.after.median_link < 100.0,
+            "docked notes sit beside: {:?}",
+            plan.after
+        );
     }
 
     #[test]
@@ -630,7 +657,14 @@ mod tests {
         let mut links = vec![];
         for n in 0..7 {
             let id = format!("n{n}");
-            items.push(item(&id, "note", 2000.0 + 400.0 * n as f64, 0.0, 320.0, 160.0));
+            items.push(item(
+                &id,
+                "note",
+                2000.0 + 400.0 * n as f64,
+                0.0,
+                320.0,
+                160.0,
+            ));
             links.push(link(&id, "d", "describes"));
         }
         let plan = tidy(&items, &links, &all(&items));
@@ -670,15 +704,33 @@ mod tests {
             .map(|v| LinkRow {
                 from_element: v["fe"].as_str().map(String::from),
                 to_element: v["te"].as_str().map(String::from),
-                ..link(v["f"].as_str().unwrap(), v["t"].as_str().unwrap(), v["ty"].as_str().unwrap())
+                ..link(
+                    v["f"].as_str().unwrap(),
+                    v["t"].as_str().unwrap(),
+                    v["ty"].as_str().unwrap(),
+                )
             })
             .collect();
         let t = std::time::Instant::now();
         let plan = tidy(&items, &links, &all(&items));
         println!("{:?} ms", t.elapsed().as_millis());
-        println!("before {:?}\nafter  {:?}\ndocked {}, moved {}", plan.before, plan.after, plan.docked.len(), plan.moves.len());
-        let out: HashMap<&str, (f64, f64)> = plan.moves.iter().map(|(id, r)| (id.as_str(), (r.x, r.y))).collect();
-        std::fs::write(format!("{dir}/tidied.json"), serde_json::to_string(&out).unwrap()).unwrap();
+        println!(
+            "before {:?}\nafter  {:?}\ndocked {}, moved {}",
+            plan.before,
+            plan.after,
+            plan.docked.len(),
+            plan.moves.len()
+        );
+        let out: HashMap<&str, (f64, f64)> = plan
+            .moves
+            .iter()
+            .map(|(id, r)| (id.as_str(), (r.x, r.y)))
+            .collect();
+        std::fs::write(
+            format!("{dir}/tidied.json"),
+            serde_json::to_string(&out).unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]

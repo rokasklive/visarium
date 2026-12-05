@@ -15,6 +15,7 @@ import {
   LINK_TYPES,
   type Link,
 } from '@visarium/canvas-core';
+import { noteRefs } from '~/features/canvas/refs';
 
 export interface BoardSummary {
   readonly id: string;
@@ -199,6 +200,8 @@ export function snapshotInto(
   data: components['schemas']['BoardSnapshot'],
 ): void {
   for (const [id, name] of Object.entries(data.people ?? {})) people.set(id, name);
+  noteRefs((data.groups ?? []) as { id?: unknown; ref?: unknown }[]);
+  noteRefs((data.items ?? []) as { id?: unknown; ref?: unknown }[]);
   doc.loadSnapshot(
     (data.items ?? []).flatMap(toItem),
     (data.groups ?? []).flatMap(toGroup),

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useDevicePref } from '~/app/device-prefs';
 import { keyLabel, SHORTCUTS, type Shortcut } from './shortcuts';
 
 /**
@@ -9,28 +9,11 @@ import { keyLabel, SHORTCUTS, type Shortcut } from './shortcuts';
  * straight through it. Turned off in Settings, per device.
  */
 
-const KEY = 'visarium.shortcutLegend';
+export const LEGEND_KEY = 'visarium.shortcutLegend';
 
-function read(): boolean {
-  try {
-    return localStorage.getItem(KEY) !== 'off';
-  } catch {
-    return true;
-  }
-}
-
-/** Whether the legend is shown on this device, default on. */
+/** Whether the legend is shown on this device, default on; `?` and Settings share it. */
 export function useShortcutLegend(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(read);
-  const set = (next: boolean) => {
-    setOn(next);
-    try {
-      localStorage.setItem(KEY, next ? 'on' : 'off');
-    } catch {
-      // Storage refused (private window): it still applies until reload.
-    }
-  };
-  return [on, set];
+  return useDevicePref(LEGEND_KEY, true);
 }
 
 /** Below this canvas width the legend would crowd the board, so it stays away. */

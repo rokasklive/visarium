@@ -6,6 +6,7 @@
  */
 
 export * from './apps';
+export * from './arrange';
 export * from './camera';
 export * from './classify';
 export * from './crop';

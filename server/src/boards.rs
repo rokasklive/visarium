@@ -74,7 +74,10 @@ async fn tidy(
     let scope: std::collections::HashSet<String> = if req.item_ids.is_empty() {
         b.items.iter().map(|i| i.id.clone()).collect()
     } else {
-        req.item_ids.into_iter().filter(|i| b.item(i).is_some()).collect()
+        req.item_ids
+            .into_iter()
+            .filter(|i| b.item(i).is_some())
+            .collect()
     };
     let plan = crate::tidy::tidy(&b.items, &b.links, &scope);
     let moves: Vec<_> = plan
@@ -86,7 +89,9 @@ async fn tidy(
         })
         .collect();
     let docked: Vec<_> = plan.docked.iter().map(|(s, h)| json!([s, h])).collect();
-    Ok(axum::Json(json!({ "moves": moves, "docked": docked, "before": plan.before, "after": plan.after })))
+    Ok(axum::Json(
+        json!({ "moves": moves, "docked": docked, "before": plan.before, "after": plan.after }),
+    ))
 }
 
 /// Where a browser drew a diagram's named elements, in the layout's own units
@@ -563,6 +568,11 @@ pub enum Op {
         /// A note's or checklist's text scale (canvas/text-scaling); absent is 1.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text_scale: Option<f64>,
+        /// The item's short ref (`n3`), assigned by the server as it applies
+        /// the creation and carried back so a client can copy it at once
+        /// (canvas/item-refs). Whatever a client sends here is replaced.
+        #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+        short_ref: Option<String>,
     },
     #[serde(rename = "item.delete", rename_all = "camelCase")]
     ItemDelete { item_id: Uuid },
@@ -605,6 +615,9 @@ pub enum Op {
         frame: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         collides: Option<bool>,
+        /// The group's short ref (`g1`); see `ItemCreate`.
+        #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+        short_ref: Option<String>,
     },
     #[serde(rename = "group.delete", rename_all = "camelCase")]
     GroupDelete { group_id: Uuid },
@@ -798,7 +811,11 @@ impl Op {
             *a = Some(at.to_string());
         };
         match self {
-            Op::ItemCreate { content, .. } => {
+            Op::GroupCreate { short_ref, .. } => *short_ref = None,
+            Op::ItemCreate {
+                content, short_ref, ..
+            } => {
+                *short_ref = None;
                 for t in content.tasks.iter_mut().flatten() {
                     mark(&mut t.by, &mut t.by_agent, &mut t.at);
                     // Only a run's own task changes carry an app (apps::check_runs).
@@ -951,6 +968,7 @@ async fn apply_one(tx: &mut Transaction<'_, Sqlite>, board: &str, op: &Op) -> Ap
             crop,
             collides,
             text_scale,
+            short_ref: _,
         } => {
             let text_scale = check_text_scale(*text_scale)?;
             let a = appearance.clone().unwrap_or(Appearance {
@@ -1137,6 +1155,7 @@ async fn apply_one(tx: &mut Transaction<'_, Sqlite>, board: &str, op: &Op) -> Ap
             label,
             frame,
             collides,
+            short_ref: _,
         } => {
             let inserted = sqlx::query(
                 "INSERT INTO canvas_group (id, canvas_id, label, frame, collides, ref_no)
@@ -1773,6 +1792,30 @@ pub async fn apply(
     crate::demo::items_fit(app, &mut tx, creates).await?;
     for (i, op) in ops.iter_mut().enumerate() {
         apply_one(&mut tx, &id, op).await?;
+        // The number the board gave the new item, as agents read it.
+        if let Op::ItemCreate {
+            item_id, short_ref, ..
+        } = op
+        {
+            let row: Option<(String, i64)> =
+                sqlx::query_as("SELECT kind, ref_no FROM canvas_item WHERE id = ?")
+                    .bind(item_id.to_string())
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            *short_ref = row.map(|(kind, n)| format!("{}{n}", ref_letter(&kind)));
+        }
+        if let Op::GroupCreate {
+            group_id,
+            short_ref,
+            ..
+        } = op
+        {
+            let n: Option<i64> = sqlx::query_scalar("SELECT ref_no FROM canvas_group WHERE id = ?")
+                .bind(group_id.to_string())
+                .fetch_optional(&mut *tx)
+                .await?;
+            *short_ref = n.map(|n| format!("g{n}"));
+        }
         crate::apps::record(&mut tx, op).await?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO canvas_operation (canvas_id, revision, actor_id, actor_agent, at, body) VALUES (?, ?, ?, ?, {NOW}, ?)"

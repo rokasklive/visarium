@@ -36,9 +36,9 @@ const MERMAID_FIRST_LINE = new RegExp(
 );
 
 const PLANTUML_FIRST_LINE = /^@start(?:uml|mindmap|wbs|gantt|salt|json|yaml)\b/;
-const TASK_LINE = /^\s*[-*+]\s+\[([ xX])\]\s+(.+?)\s*$/;
-const HEADING_LINE = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/;
-const FENCE = /^```\s*(mermaid|plantuml|puml)\s*\n([\s\S]*?)\n```\s*$/;
+const TASK_LINE = /^\s*[-*+]\s+\[([ xX])\]\s+(\S.*)$/;
+const HEADING_LINE = /^\s*#{1,6}\s+(\S.*)$/;
+const FENCE = /^```\s*(mermaid|plantuml|puml)[^\S\n]*\n([\s\S]*?)\n```$/;
 
 /** The first line that carries meaning: not blank, not a Mermaid `%%` comment. */
 function firstLine(text: string): string {
@@ -54,7 +54,7 @@ export function classifyText(text: string): CanvasItemContent {
   // A fenced block copied out of Markdown is its contents.
   const fenced = FENCE.exec(trimmed);
   if (fenced) {
-    const source = fenced[2] as string;
+    const source = (fenced[2] as string).replace(/^\s*\n/, '');
     return { kind: 'diagram', lang: fenced[1] === 'mermaid' ? 'mermaid' : 'plantuml', source };
   }
 
@@ -67,6 +67,14 @@ export function classifyText(text: string): CanvasItemContent {
   return checklist ?? { kind: 'note', source: trimmed };
 }
 
+/** Drops a closing run of `#`s. A loop, because `/#+$/` backtracks polynomially. */
+function headingTitle(rest: string): string {
+  const text = rest.trimEnd();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '#') end--;
+  return text.slice(0, end).trimEnd();
+}
+
 /**
  * Task lines only, optionally led by ONE heading, which becomes the title.
  * Anything else on a line of its own (a paragraph, a plain bullet) makes the
@@ -77,7 +85,7 @@ function asChecklist(text: string): CanvasItemContent | undefined {
   let title = '';
   const heading = lines[0] !== undefined ? HEADING_LINE.exec(lines[0]) : null;
   if (heading) {
-    title = heading[1] as string;
+    title = headingTitle(heading[1] as string);
     lines.shift();
   }
   const tasks: Task[] = [];
@@ -86,7 +94,7 @@ function asChecklist(text: string): CanvasItemContent | undefined {
     if (!m) return undefined;
     tasks.push({
       id: `t${tasks.length + 1}`,
-      text: m[2] as string,
+      text: (m[2] as string).trimEnd(),
       state: m[1] === ' ' ? 'todo' : 'done',
     });
   }

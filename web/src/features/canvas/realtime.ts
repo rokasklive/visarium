@@ -23,6 +23,7 @@ import {
   type Transform,
 } from '@visarium/canvas-core';
 import { parseServerMessage } from './realtime-frames';
+import { noteRefsFromOps } from './refs';
 
 /**
  * How often cursors and in-flight transforms go out, at most.
@@ -525,6 +526,7 @@ export class BoardRealtime {
     }
 
     let changed = false;
+    noteRefsFromOps(frame.operations);
     for (const body of frame.operations) {
       // Remote: `board-sync` must not echo it back, and it must not enter this
       // client's undo stack — undo is for what you did.

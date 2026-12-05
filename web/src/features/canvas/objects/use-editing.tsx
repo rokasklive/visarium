@@ -211,6 +211,23 @@ export function useObjectEditing(d: EditingDeps) {
   // --- checklists ------------------------------------------------------------
 
   /** An empty checklist at a world point, its title open for typing; Enter moves on to the first task. */
+  /** A starter flowchart where asked, with its source open to be written (canvas/context-menu). */
+  const newDiagram = (at: Vec2) => {
+    if (!d.editable) return;
+    const itemId = newItemId();
+    d.commit(
+      createObject(
+        itemId,
+        { kind: 'diagram', lang: 'mermaid', source: 'flowchart LR\n  A --> B' },
+        at,
+        topZ(d.doc),
+      ),
+    );
+    d.select([itemId]);
+    const item = d.doc.item(itemId);
+    if (item) openSource(item);
+  };
+
   const newChecklist = (at: Vec2) => {
     if (!d.editable) return;
     const itemId = newItemId();
@@ -552,6 +569,7 @@ export function useObjectEditing(d: EditingDeps) {
     startNewNote,
     newChecklist,
     newApp,
+    newDiagram,
     place,
     hover,
     overlays: (

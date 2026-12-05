@@ -22,9 +22,11 @@ interface Op {
   readonly transform?: Record<string, number>;
 }
 
+const NOTE_HEIGHT = 120;
+
 const note = (id: string, x: number, y: number, groupId?: string) => ({
   id,
-  transform: { x, y, width: 300, height: 120, rotation: 0 },
+  transform: { x, y, width: 300, height: NOTE_HEIGHT, rotation: 0 },
   z: 1,
   revision: 0,
   content: { kind: 'note', source: 'A note' },
@@ -76,8 +78,8 @@ async function openBoard(page: Page) {
 
 /**
  * Where to press a note, in screen pixels: on its text, which is what a note is
- * hit on. Read from the drawn node once it holds still, since a note settles to
- * its rendered height after load and its text moves with it.
+ * hit on. Until the text is drawn the node is a full-height box, and it can hold
+ * still like that, so wait for the shorter rendered text and not just stillness.
  */
 async function grip(page: Page, id: string) {
   const read = () =>
@@ -96,7 +98,8 @@ async function grip(page: Page, id: string) {
     .poll(async () => {
       const previous = r;
       r = await read();
-      return JSON.stringify(r) === JSON.stringify(previous);
+      const drawn = r !== null && r.height < NOTE_HEIGHT;
+      return drawn && JSON.stringify(r) === JSON.stringify(previous);
     })
     .toBe(true);
   const canvas = await page.locator('canvas').first().boundingBox();

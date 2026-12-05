@@ -1343,14 +1343,25 @@ async fn tidy_docks_notes_beside_what_they_describe_and_reports_the_score() {
         w.ok("item_create", json!({ "board": "Offline sync", "kind": "note", "source": format!("About the plan, {i}."), "below": at })).await;
     }
     for n in ["n6", "n7", "n8"] {
-        w.ok("link", json!({ "board": "Offline sync", "from": n, "to": "c1", "type": "describes" })).await;
+        w.ok(
+            "link",
+            json!({ "board": "Offline sync", "from": n, "to": "c1", "type": "describes" }),
+        )
+        .await;
     }
     let refs = ["c1", "n6", "n7", "n8"];
-    let dry = w.ok("tidy", json!({ "board": "Offline sync", "refs": refs, "dry_run": true })).await;
+    let dry = w
+        .ok(
+            "tidy",
+            json!({ "board": "Offline sync", "refs": refs, "dry_run": true }),
+        )
+        .await;
     assert!(dry.starts_with("Would tidy 4 items"), "{dry}");
     let before = w.data().await;
     let n6 = before.resolve_item("n6").unwrap();
-    let text = w.ok("tidy", json!({ "board": "Offline sync", "refs": refs })).await;
+    let text = w
+        .ok("tidy", json!({ "board": "Offline sync", "refs": refs }))
+        .await;
     assert!(text.starts_with("Tidied 4 items"), "{text}");
     assert!(text.contains("Docked n6, n7, n8 beside c1"), "{text}");
     assert!(text.contains("median link"), "{text}");
@@ -1358,9 +1369,18 @@ async fn tidy_docks_notes_beside_what_they_describe_and_reports_the_score() {
     let c1 = visarium::agent::place::Rect::of(b.resolve_item("c1").unwrap());
     for r in ["n6", "n7", "n8"] {
         let n = visarium::agent::place::Rect::of(b.resolve_item(r).unwrap());
-        assert!(visarium::agent::place::gap_between(&n, &c1) <= 48.0, "{r} beside c1: {n:?} {c1:?}");
+        assert!(
+            visarium::agent::place::gap_between(&n, &c1) <= 48.0,
+            "{r} beside c1: {n:?} {c1:?}"
+        );
     }
-    assert_ne!((n6.x, n6.y), (b.resolve_item("n6").unwrap().x, b.resolve_item("n6").unwrap().y));
+    assert_ne!(
+        (n6.x, n6.y),
+        (
+            b.resolve_item("n6").unwrap().x,
+            b.resolve_item("n6").unwrap().y
+        )
+    );
     let read = w.ok("board_read", json!({ "board": "Offline sync" })).await;
     assert!(read.contains("Score: "), "{read}");
 }
@@ -3869,4 +3889,45 @@ async fn an_agent_sizes_an_app_when_it_makes_it_and_after() {
         .fails("item_edit", json!({ "board": b, "ref": a, "height": 20 }))
         .await;
     assert!(refused.contains("height must be"), "{refused}");
+}
+
+/// canvas/item-refs: what a person copies is what an agent reads. The web client
+/// takes its refs from the snapshot, so the two must name the same things.
+#[tokio::test]
+async fn the_snapshot_and_board_read_use_the_same_refs() {
+    let w = world().await;
+    let id: String = sqlx::query_scalar("SELECT id FROM canvas WHERE title = 'Offline sync'")
+        .fetch_one(&w.app.db)
+        .await
+        .unwrap();
+    let snap = visarium::boards::snapshot_of(&w.app.db, &id)
+        .await
+        .ok()
+        .unwrap();
+    let mut seen = 0;
+    for thing in ["items", "groups"] {
+        for one in snap[thing].as_array().unwrap() {
+            let r = one["ref"].as_str().unwrap();
+            // Agents read an item by its ref, and a group by focusing the board on it.
+            let (tool, args) = if thing == "items" {
+                ("item_read", json!({ "board": "Offline sync", "ref": r }))
+            } else {
+                ("board_read", json!({ "board": "Offline sync", "focus": r }))
+            };
+            let read = w.ok(tool, args).await;
+            assert!(read.contains(r), "{r}: {read}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 3);
+    let board = w.ok("board_read", json!({ "board": "Offline sync" })).await;
+    for one in snap["items"].as_array().unwrap() {
+        let r = one["ref"].as_str().unwrap();
+        assert!(
+            board
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|t| t == r),
+            "{r} in {board}"
+        );
+    }
 }

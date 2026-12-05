@@ -171,7 +171,9 @@ export type CopyOutcome =
   /** The browser refused the original's format, so PNG — at the same resolution. */
   | 'png'
   /** No Clipboard API on this origin, or the write was refused. Dragging out still works. */
-  | 'unavailable';
+  | 'unavailable'
+  /** The API is there and the browser said no. */
+  | 'refused';
 
 /**
  * A selection on the system clipboard.
@@ -232,10 +234,12 @@ export async function copySelection(
       }),
     ]);
   } catch {
+    // On an origin that has the API, the browser said no: usually permission.
+    // `isSecureContext` is the only thing that tells the two apart.
     // A refused type rejects the whole write, and so does an origin that turned
     // out not to be secure after all. Neither throws past the caller: there is a
     // working alternative to name, and naming it is the point.
-    return 'unavailable';
+    return globalThis.isSecureContext ? 'refused' : 'unavailable';
   }
   return changedFormat ? 'png' : 'original';
 }
@@ -284,12 +288,15 @@ export const NOTICES = {
     'The originals are not ready yet, so nothing was dragged. They are being fetched — drag again in a moment.',
   notStored: 'Not stored yet — an item that is still uploading has nothing to take out.',
   textUnavailable: 'No clipboard on this origin — the Clipboard API needs a secure connection.',
+  refused: 'The browser did not allow clipboard access, so nothing was copied.',
+  pasteRefused: 'The browser did not allow clipboard access, so nothing was pasted.',
 } as const;
 
 /**
  * Copy a selection out: its images as `copySelection` carries them, and its
  * notes, diagrams and checklists as their text (canvas/item-actions). Resolves
- * to the notice to show, or null when there is nothing worth saying.
+ * to the notice to show (null when there is nothing worth saying) and whether
+ * the clipboard now holds everything selected, which is what lets Cut delete.
  *
  * Every clipboard write is reached synchronously from the caller's gesture —
  * nothing is awaited before it — which is what Safari requires.
@@ -298,22 +305,26 @@ export async function copyOut(
   doc: { item: (id: ItemId) => CanvasItem | undefined },
   ids: ReadonlySet<ItemId>,
   originals: ReadonlyMap<string, File>,
-): Promise<string | null> {
+): Promise<{ notice: string | null; carried: boolean }> {
+  const unstored = hasUnstored(doc, ids);
   const assets = outwardAssets(doc, ids);
   const text = outwardText(doc, ids);
   if (assets.length > 0) {
     const outcome = await copySelection(assets, originals, text);
-    return outcome === 'original' ? null : NOTICES[outcome];
+    return {
+      notice: outcome === 'original' ? null : NOTICES[outcome],
+      carried: !unstored && (outcome === 'original' || outcome === 'png'),
+    };
   }
   // Only a real upload in progress earns "not stored yet".
-  if (!text) return hasUnstored(doc, ids) ? NOTICES.notStored : null;
-  if (!navigator.clipboard?.writeText) return NOTICES.textUnavailable;
+  if (!text) return { notice: unstored ? NOTICES.notStored : null, carried: false };
+  if (!navigator.clipboard?.writeText) return { notice: NOTICES.textUnavailable, carried: false };
   try {
     await navigator.clipboard.writeText(text);
   } catch {
-    return NOTICES.textUnavailable;
+    return { notice: NOTICES.refused, carried: false };
   }
-  return null;
+  return { notice: null, carried: !unstored };
 }
 
 /**

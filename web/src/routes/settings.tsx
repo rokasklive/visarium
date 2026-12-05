@@ -18,9 +18,11 @@ import {
 } from '~/api/accounts';
 import { type LocalPort, localPort, setLocalPort } from '~/api/desktop';
 import { type Account, providerStart, useSession } from '~/api/session';
+import { useDevicePref } from '~/app/device-prefs';
 import { useCanvasApps } from '~/app/labs';
 import { setThemeChoice, type ThemeChoice, themeChoice } from '~/app/theme';
 import { CopyField, GhostButton, SectionHeading, TextField } from '~/components/settings-ui';
+import { WHEEL_ZOOMS_KEY } from '~/features/canvas/camera-keys';
 import { useShortcutLegend } from '~/features/canvas/shortcut-legend';
 import { About, Diagnostics } from '~/features/settings/about';
 
@@ -175,6 +177,7 @@ function AppearanceSection() {
 /** How the canvas looks on this device; kept in this browser, not the account. */
 function CanvasSection() {
   const [legend, setLegend] = useShortcutLegend();
+  const [wheelZooms, setWheelZooms] = useDevicePref(WHEEL_ZOOMS_KEY, false);
   return (
     <section id="canvas" className="mb-6 scroll-mt-6 border-b border-line pb-6">
       <SectionHeading>Canvas</SectionHeading>
@@ -182,6 +185,15 @@ function CanvasSection() {
         <input type="checkbox" checked={legend} onChange={(e) => setLegend(e.target.checked)} />
         Show shortcut legend
         <span className="text-ink-dim">(lower-left of the board, on this device)</span>
+      </label>
+      <label className="mt-2 flex items-center gap-2 text-ink" data-testid="wheel-zooms-setting">
+        <input
+          type="checkbox"
+          checked={wheelZooms}
+          onChange={(e) => setWheelZooms(e.target.checked)}
+        />
+        Scroll wheel zooms
+        <span className="text-ink-dim">(off: two-finger scroll pans and pinch zooms)</span>
       </label>
     </section>
   );
