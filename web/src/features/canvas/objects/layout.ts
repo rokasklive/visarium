@@ -22,6 +22,7 @@ import { resolvedTheme, type Theme } from '~/app/theme';
 import { measureIn, textIndex } from '../search';
 import { cardPicture } from './app-card';
 import { slug } from './blocks';
+import { cachedSvg } from './diagram-cache';
 import { loadMarkdown, loadMermaid, loadPlantUml, type MermaidPalette } from './loaders';
 import { noteStatus, statusLabel, stripFrontmatter } from './status';
 import { APP_BAND, type ObjectPalette, objectCss } from './style';
@@ -494,7 +495,10 @@ function inkOf(root: HTMLElement, origin: DOMRect): LocalRect | undefined {
 let renderSeq = 0;
 
 async function layoutDiagram(lang: DiagramLang, source: string, width: number): Promise<Layout> {
-  const raw = lang === 'mermaid' ? await mermaidSvg(source) : await plantUmlSvg(source);
+  const raw = await cachedSvg(
+    [lang, resolvedTheme(), JSON.stringify(palette().mermaid), source],
+    () => (lang === 'mermaid' ? mermaidSvg(source) : plantUmlSvg(source)),
+  );
   const doc = new DOMParser().parseFromString(raw, 'image/svg+xml');
   const svg = doc.documentElement;
   if (svg.nodeName !== 'svg' || doc.querySelector('parsererror'))
