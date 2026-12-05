@@ -4367,6 +4367,9 @@ function clear(colour: string): string {
   return fn ? `${fn[1]}(${fn[2]} / 0)` : 'transparent';
 }
 
+/** The fold hint's width on screen at 11 px, about. */
+const FOLD_HINT_PX = 115;
+
 /**
  * The foot of a folded card: its text fades into the ground, with a quiet
  * "Select to read all" so the fold reads as more to come, not cut off.
@@ -4404,15 +4407,20 @@ function FoldMark({
         fillLinearGradientEndPoint={{ x: 0, y: fade }}
         fillLinearGradientColorStops={[0, clear(theme.ground), 1, theme.ground]}
       />
-      <KonvaText
-        {...place}
-        offsetY={form.offsetY - (height - text * 1.6)}
-        width={width}
-        align="center"
-        text="Select to read all ▾"
-        fontSize={text}
-        fill={theme.label}
-      />
+      {/* Far out the hint would wrap into a column: it shows only on a card
+          wide enough on screen to hold it on one line, with room to spare. */}
+      {width * zoom >= FOLD_HINT_PX + 24 && (
+        <KonvaText
+          {...place}
+          offsetY={form.offsetY - (height - text * 1.6)}
+          width={width}
+          align="center"
+          wrap="none"
+          text="Select to read all ▾"
+          fontSize={text}
+          fill={theme.label}
+        />
+      )}
     </>
   );
 }
