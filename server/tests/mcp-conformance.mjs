@@ -31,7 +31,7 @@ const names = tools.map((t) => t.name).sort();
 assert.deepEqual(names, [
   'app_create', 'app_guide', 'app_run', 'arrange', 'board_create', 'board_delete', 'board_duplicate', 'board_read',
   'board_rename', 'changes', 'desk', 'group_create', 'item_create',
-  'item_delete', 'item_edit', 'item_read', 'item_view', 'item_views', 'link', 'search', 'tasks', 'trace',
+  'item_delete', 'item_edit', 'item_read', 'item_view', 'item_views', 'link', 'search', 'tasks', 'tidy', 'trace',
   'unlink',
 ]);
 
