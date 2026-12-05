@@ -56,6 +56,14 @@ export interface CanvasTheme {
    * arrives from another machine.
    */
   readonly presence: readonly string[];
+  /** Text on the canvas that must read first: a link's tag. */
+  readonly ink: string;
+  /**
+   * The six chart series colours, which links borrow: every link leaving an
+   * item draws in that item's (canvas/links). Checked for colour-blind
+   * separation and 3:1 on the ground in tokens.test.ts.
+   */
+  readonly series: readonly string[];
 }
 
 const cached = new Map<Theme, CanvasTheme>();
@@ -89,6 +97,8 @@ export function canvasTheme(): CanvasTheme {
     accentWash: token('accent-wash'),
     surface: token('surface'),
     presence: Array.from({ length: PRESENCE_COLOUR_SLOTS }, (_, slot) => token(`presence-${slot}`)),
+    ink: token('ink'),
+    series: Array.from({ length: 6 }, (_, k) => token(`series-${k + 1}`)),
   };
   cached.set(theme, read);
   return read;

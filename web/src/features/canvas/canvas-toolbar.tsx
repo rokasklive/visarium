@@ -16,7 +16,9 @@ export function CanvasToolbar({
   history,
   onHistory,
   onFrame,
+  onTidy,
   onChecklist,
+  onMcpApp,
   linksOnFocus,
   onLinksOnFocus,
 }: {
@@ -24,8 +26,12 @@ export function CanvasToolbar({
   onHistory: () => void;
   /** Moves the camera and nothing else, so it is not a `commit` and takes no undo slot. */
   onFrame: () => void;
+  /** Tidies the selection, or the whole board with nothing selected (canvas/tidy); one commit, one undo. Absent when read-only. */
+  onTidy?: (() => void) | undefined;
   /** Makes an empty checklist mid-view, its title open: the one object type a person could not otherwise discover how to make. */
   onChecklist: () => void;
+  /** Opens "Add MCP app…" (canvas/app-sources); absent while Canvas apps are off. */
+  onMcpApp?: (() => void) | undefined;
   /** Links drawn only for what is hovered or selected (canvas/links): a view setting, never a commit. */
   linksOnFocus: boolean;
   onLinksOnFocus: (on: boolean) => void;
@@ -46,6 +52,11 @@ export function CanvasToolbar({
       <Button onClick={onChecklist} title="New checklist">
         Checklist
       </Button>
+      {onMcpApp ? (
+        <Button onClick={onMcpApp} title="Add an app from an MCP server">
+          MCP app…
+        </Button>
+      ) : null}
       <Divider />
       <Button
         onClick={() => {
@@ -72,6 +83,14 @@ export function CanvasToolbar({
       <Button onClick={onFrame} title={selectionSize > 0 ? 'Fit selection (F)' : 'Fit board (F)'}>
         Fit
       </Button>
+      {onTidy ? (
+        <Button
+          onClick={onTidy}
+          title={selectionSize > 1 ? 'Tidy selection (⇧T)' : 'Tidy board (⇧T)'}
+        >
+          Tidy
+        </Button>
+      ) : null}
       <Button
         onClick={() => onLinksOnFocus(!linksOnFocus)}
         pressed={linksOnFocus}

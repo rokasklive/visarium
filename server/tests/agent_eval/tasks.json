@@ -142,6 +142,417 @@
         },
         "new_proposed_decision": true
       }
+    },
+    {
+      "id": "app-table-total",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Costs\n\n| Item | Category | Cost |\n|---|---|---|\n| Desk | Office | 320 |\n| Lamp | Office | 45.5 |\n| Paper | Supplies | 12 |\n| Ink | Supplies | 40 |"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app that totals the Cost column of the table in note n1, fed by the note so it follows edits. Show the total as a key figure and publish it as the output `total`. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "total": 417.5
+          }
+        ],
+        "source": "openui 1"
+      }
+    },
+    {
+      "id": "app-group-share",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Costs\n\n| Item | Category | Cost |\n|---|---|---|\n| Desk | Office | 320 |\n| Lamp | Office | 45.5 |\n| Paper | Supplies | 12 |\n| Ink | Supplies | 40 |"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app fed by note n1 that shows how the cost splits by Category, and publishes `byCategory`, an object of the summed cost by category. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "byCategory": {
+              "Office": 365.5,
+              "Supplies": 52
+            }
+          }
+        ],
+        "source": "openui 1"
+      }
+    },
+    {
+      "id": "app-unknown-columns",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Sales\n\n| Quarter | North | South |\n|---|---|---|\n| Q1 | 120 | 80 |\n| Q2 | 150 | 95 |"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app fed by note n1 that charts the sales of every region by quarter. People will add regions as columns later, and the app must show them without being edited. Publish `totals`, an object of each region's total. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "totals": {
+              "North": 270,
+              "South": 175
+            }
+          }
+        ],
+        "source": "Chart(",
+        "then": {
+          "ref": "n1",
+          "source": "# Sales\n\n| Quarter | North | South | West |\n|---|---|---|---|\n| Q1 | 120 | 80 | 10 |\n| Q2 | 150 | 95 | 20 |",
+          "outputs": [
+            {
+              "totals": {
+                "North": 270,
+                "South": 175,
+                "West": 30
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "app-chain",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Appliances\n\n| Appliance | Watts | Hours |\n|---|---|---|\n| Fridge | 50 | 24 |\n| Hob | 1800 | 0.5 |\n| Lights | 60 | 5 |"
+          }
+        ],
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "---\nbattery_kwh: 6\n---\n# Battery",
+            "right_of": "n1"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make three apps, each fed by the one before. The first totals the energy a day of the appliances in note n1 (watts times hours) and publishes `wh`. The second reads that and the battery's size in kWh from note n2, and publishes `days`, how many days the battery lasts, to one decimal. The third publishes `ok`, whether that is at least two days, and says so in a badge. Make sure all three ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "wh": 2400
+          },
+          {
+            "days": 2.5
+          },
+          {
+            "ok": true
+          }
+        ],
+        "source": "openui 1"
+      }
+    },
+    {
+      "id": "app-rack",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Rack A1\n\n| Device | At | Units |\n|---|---|---|\n| Switch | 12 | 1 |\n| web-01 | 9 | 2 |\n| nas-01 | 4 | 3 |\n| UPS | 1 | 2 |"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app fed by note n1 that draws the 12-unit rack with each device as a labelled box at its units (At is the lowest unit it takes, Units its height), and publishes `used` and `free` units. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "used": 8,
+            "free": 4
+          }
+        ],
+        "source": "Plan("
+      }
+    },
+    {
+      "id": "app-fix",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Costs\n\n| Item | Category | Cost |\n|---|---|---|\n| Desk | Office | 320 |\n| Lamp | Office | 45.5 |\n| Paper | Supplies | 12 |\n| Ink | Supplies | 40 |"
+          }
+        ],
+        [
+          "app_create",
+          {
+            "title": "Total",
+            "right_of": "n1",
+            "source": "openui 1\n$costs = null\nroot = App([Figure(\"Total\", total)], {total: total})\ntotal = @Sum($costs.rows.Costs)"
+          }
+        ],
+        [
+          "link",
+          {
+            "from": "n1",
+            "to": "a1",
+            "type": "feeds",
+            "view": "tables",
+            "path": "0",
+            "name": "costs"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", the app a1 ends in an error. Find out why, fix it, and make sure it runs.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "total": 417.5
+          }
+        ],
+        "source": "openui 1"
+      }
+    },
+    {
+      "id": "app-html",
+      "board": "App lab",
+      "setup": [],
+      "prompt": "On the Visarium board \"App lab\", make an app in which a person draws freehand lines with the mouse on a blank area. It publishes `strokes`, how many lines are drawn, which is 0 to begin with. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "strokes": 0
+          }
+        ],
+        "source": "<html"
+      }
+    },
+    {
+      "id": "app-slider",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Costs\n\n| Item | Category | Cost |\n|---|---|---|\n| Desk | Office | 320 |\n| Lamp | Office | 45.5 |\n| Paper | Supplies | 12 |\n| Ink | Supplies | 40 |"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app with a slider for the discount, from 0 to 50 percent in steps of 5, starting at 10, that takes the total of the Cost column of note n1's table less the discount, shows it, and publishes it as `due`. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "due": 375.75
+          }
+        ],
+        "source": "Slider("
+      }
+    },
+    {
+      "id": "app-tasks",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "---\nbudget: 1000\nspent: 820\npeople: 12\n---\n# Project"
+          }
+        ],
+        [
+          "item_create",
+          {
+            "kind": "checklist",
+            "title": "Ready?",
+            "tasks": [
+              "Within budget",
+              "Fewer than 10 people"
+            ],
+            "right_of": "n1"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app fed by note n1 that sets the tasks of checklist c1: t1 is done if spent is within budget, t2 is done if there are fewer than 10 people, and otherwise they are blocked. Publish `within` (true or false). Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "within": true
+          }
+        ],
+        "source": "Task(",
+        "task_state": {
+          "c1/t1": "done",
+          "c1/t2": "blocked"
+        }
+      }
+    },
+    {
+      "id": "app-overdue",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Invoices\n\n| Customer | Days | Amount |\n|---|---|---|\n| Ada | 12 | 100 |\n| Bo | 45 | 250 |\n| Cy | 31 | 80 |\n| Di | 30 | 60 |"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app fed by note n1 that lists the invoices more than 30 days old, and publishes `overdue`, how many there are, and `names`, the list of their customers. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "overdue": 2,
+            "names": [
+              "Bo",
+              "Cy"
+            ]
+          }
+        ],
+        "source": "openui 1"
+      }
+    },
+    {
+      "id": "app-commas",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Revenue\n\n| Channel | Revenue |\n|---|---|\n| Online | 12,400 |\n| Shop | 7,600 |"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app fed by note n1 that publishes `total`, the total revenue, and `share`, the percentage of it that is Online, rounded to a whole number. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "total": 20000,
+            "share": 62
+          }
+        ],
+        "source": "openui 1"
+      }
+    },
+    {
+      "id": "app-line",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Sun\n\n| Month | Sun hours |\n|---|---|\n| Jan | 1.8 |\n| Mar | 3.6 |\n| Jun | 5.6 |\n| Sep | 4.2 |\n| Dec | 1.5 |"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app fed by note n1 that draws the sun hours by month as a line with a target of 3, and publishes `best` and `worst`, the names of the best and worst month, and `short`, how many months are under the target. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "best": "Jun",
+            "worst": "Dec",
+            "short": 2
+          }
+        ],
+        "source": "LineChart("
+      }
+    },
+    {
+      "id": "app-extend",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "# Costs\n\n| Item | Category | Cost |\n|---|---|---|\n| Desk | Office | 320 |\n| Lamp | Office | 45.5 |\n| Paper | Supplies | 12 |\n| Ink | Supplies | 40 |"
+          }
+        ],
+        [
+          "app_create",
+          {
+            "title": "Total",
+            "right_of": "n1",
+            "source": "openui 1\n$costs = null\nroot = App([Figure(\"Total\", total)], {total: total})\ntotal = @Sum($costs.rows.Cost)"
+          }
+        ],
+        [
+          "link",
+          {
+            "from": "n1",
+            "to": "a1",
+            "type": "feeds",
+            "view": "tables",
+            "path": "0",
+            "name": "costs"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", change the app a1 so that it also publishes `average`, the average cost to two decimals, and shows it beside the total. Keep what it already publishes. Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "total": 417.5,
+            "average": 104.38
+          }
+        ],
+        "source": "openui 1"
+      }
+    },
+    {
+      "id": "app-capacity",
+      "board": "App lab",
+      "setup": [
+        [
+          "item_create",
+          {
+            "kind": "note",
+            "source": "---\nroof_width_m: 9\nroof_depth_m: 5\npanels: 14\n---\n# Roof"
+          }
+        ]
+      ],
+      "prompt": "On the Visarium board \"App lab\", make an app fed by note n1 that works out how many panels of 1.1 by 1.8 metres fit upright in a plain grid on the roof (roof_width_m by roof_depth_m, a panel 1.1 wide and 1.8 deep), draws that as a grid with the wanted panels filled, and publishes `max` and `fits` (whether the wanted panels fit). Make sure it ran.",
+      "check": {
+        "kind": "app",
+        "outputs": [
+          {
+            "max": 16,
+            "fits": true
+          }
+        ],
+        "source": "Cells("
+      }
     }
   ]
 }

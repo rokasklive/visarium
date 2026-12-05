@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useDevicePref } from '~/app/device-prefs';
 import { keyLabel, SHORTCUTS, type Shortcut } from './shortcuts';
 
@@ -19,7 +20,14 @@ export function useShortcutLegend(): [boolean, (on: boolean) => void] {
 /** Below this canvas width the legend would crowd the board, so it stays away. */
 const MIN_CANVAS_WIDTH = 640;
 
-export function ShortcutLegend({ readOnly, width }: { readOnly: boolean; width: number }) {
+/** Memoised: the canvas re-renders every frame, and this changes only with its props. */
+export const ShortcutLegend = memo(function ShortcutLegend({
+  readOnly,
+  width,
+}: {
+  readOnly: boolean;
+  width: number;
+}) {
   const [on] = useShortcutLegend();
   if (!on || width < MIN_CANVAS_WIDTH) return null;
   const shown = SHORTCUTS.filter((s) => !(readOnly && s.needsEdit));
@@ -44,7 +52,7 @@ export function ShortcutLegend({ readOnly, width }: { readOnly: boolean; width: 
       )}
     </dl>
   );
-}
+});
 
 function Rows({ shortcuts }: { shortcuts: readonly Shortcut[] }) {
   return shortcuts.map((s) => (

@@ -14,6 +14,7 @@ export type {
   Identities,
   Invitation,
   InvitationInfo,
+  Labs,
   NewAgentToken,
   OAuthRequest,
   operations,

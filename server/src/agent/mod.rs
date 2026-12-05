@@ -46,9 +46,6 @@ pub const PROTOCOL: &str = "2026-07-28";
 const ALSO_SPOKEN: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 /// How long a client may cache the tool and resource lists.
 const LIST_TTL_MS: u64 = 3_600_000;
-/// The tool list without board management, cached briefly: a person who turns
-/// the grant on expects the agent to see the tools soon.
-const GRANT_TTL_MS: u64 = 60_000;
 /// The tools that need the *Manage boards* grant.
 const BOARD_TOOLS: [&str; 4] = [
     "board_create",
@@ -539,10 +536,11 @@ async fn mcp(
         "server/discover" => discover(&app),
         "ping" => json!({}),
         "tools/list" => {
-            // Not cached for long: the grant can change between calls.
-            let manage = may_manage_boards(&app, &caller).await;
-            // Private: the list depends on this caller's grant.
-            json!({ "tools": tools(manage), "ttlMs": if manage { LIST_TTL_MS } else { GRANT_TTL_MS }, "cacheScope": "private" })
+            // The board tools are listed whatever the grant: the list never
+            // changes (listChanged false), so a client connected before the
+            // grant was given would otherwise never see them. A call without
+            // it says how to get it.
+            json!({ "tools": tools(), "ttlMs": LIST_TTL_MS, "cacheScope": "public" })
         }
         "tools/call" => call(&app, &caller, &params).await,
         "resources/list" => json!({ "resources": [{
@@ -682,12 +680,16 @@ async fn run_tool(app: &AppState, caller: &Caller, params: &Value) -> Value {
         "search" => read::search(app, &args).await,
         "changes" => read::changes(app, &args).await,
         "item_view" => read::item_view(app, &args).await,
-        "item_create" | "item_edit" | "tasks" | "link" | "unlink" | "arrange" | "group_create"
-        | "item_delete" => match write::run(app, caller, name, params).await {
-            Ok(boards::Step::Ask(result)) => return result,
-            Ok(boards::Step::Done(out)) => Ok(out),
-            Err(e) => Err(e),
-        },
+        "item_views" => read::item_views(app, &args).await,
+        "app_guide" => Ok(Out::text(app_guide())),
+        "item_create" | "app_create" | "app_run" | "item_edit" | "tasks" | "link" | "unlink"
+        | "arrange" | "tidy" | "group_create" | "item_delete" => {
+            match write::run(app, caller, name, params).await {
+                Ok(boards::Step::Ask(result)) => return result,
+                Ok(boards::Step::Done(out)) => Ok(out),
+                Err(e) => Err(e),
+            }
+        }
         _ => Err(format!(
             "There is no tool '{name}'. The tools: {}.",
             TOOL_NAMES.join(", ")
@@ -729,7 +731,7 @@ fn answer(app: &AppState, caller: &Caller, outcome: Result<Out, String>) -> Valu
 
 // --- what the agent is told ----------------------------------------------------------
 
-const TOOL_NAMES: [&str; 15] = [
+const TOOL_NAMES: [&str; 20] = [
     "desk",
     "board_read",
     "item_read",
@@ -737,12 +739,17 @@ const TOOL_NAMES: [&str; 15] = [
     "search",
     "changes",
     "item_view",
+    "item_views",
     "item_create",
+    "app_create",
+    "app_guide",
+    "app_run",
     "item_edit",
     "tasks",
     "link",
     "unlink",
     "arrange",
+    "tidy",
     "group_create",
     "item_delete",
 ];
@@ -757,11 +764,13 @@ Links have a type and a direction. A link from A to B of type `describes` means 
 
 Decisions and questions: a note whose source has a `Status:` line just under its title, or `status:` in frontmatter, is a decision (proposed, accepted, rejected, deprecated, superseded) or a question (open, answered). Reads show it as [decision · accepted]. Agents propose; your person decides: write a new decision as proposed and leave a question open. Changing or deleting an accepted decision, or settling any status, needs your person's confirmation.
 
-Writing: say where, never coordinates — item_create(near: \"d1\") or (in: \"g2\"), and the server places it. Edit source with item_edit, passing the base_rev you read; it refuses a stale edit. Every write tells you what it changed, including links it broke. Pass request_id on writes so a retry after a timeout does not apply twice. Your changes are credited to you and your person, and everyone on the board sees them as they land.
+Writing: say where, never coordinates — item_create(near: \"d1\") or (in: \"g2\"), and the server places it; tidy rearranges several at once. Edit source with item_edit, passing the base_rev you read; it refuses a stale edit. Every write tells you what it changed, including links it broke. Pass request_id on writes so a retry after a timeout does not apply twice. Your changes are credited to you and your person, and everyone on the board sees them as they land.
+
+Apps (when your person's board uses them): an app (ref a1) is a short program, or an HTML document, that runs on the board with no network; app_guide has the language, read it before writing one. It reads only what feeds it — link(type: \"feeds\") from an item, with the view it reads and optionally one field path and an input name — plus its own literals, and publishes outputs that other apps can read; link an app to a checklist with `updates` to let its runs set tasks. Apps run automatically about a second after what they read changes, unless set to manual; app_run runs one now. item_read shows an app's inventory (inputs, outputs, who ran it) and, with source: true, its source as data. Edit an app with item_edit: title, source (old and new), literals, run.
 
 These tools are your whole interface to Visarium. Do not drive the web or desktop app, or call its HTTP API, to do what a tool does not. When a task needs something no tool offers, tell your person which capability is missing instead of working around it.
 
-Board management (board_create, board_rename, board_duplicate, board_delete) appears only when your person has turned on *Manage boards* for you; deleting a board also asks them to confirm.
+Board management (board_create, board_rename, board_duplicate, board_delete) works only when your person has turned on *Manage boards* for you; until then a call says so. Deleting a board also asks them to confirm.
 
 The visarium://guide resource has an example call for every tool.";
 
@@ -773,7 +782,7 @@ fn instructions(app: &AppState) -> String {
     )
 }
 
-fn tools(manage_boards: bool) -> Value {
+fn tools() -> Value {
     let board = json!({ "type": "string", "description": "The board's exact name, or its id." });
     let r = |d: &str| json!({ "type": "string", "description": d });
     let read_only = json!({ "readOnlyHint": true, "openWorldHint": false });
@@ -806,16 +815,33 @@ fn tools(manage_boards: bool) -> Value {
             "title": r("For a checklist."),
             "tasks": { "type": "array", "items": { "type": "string" }, "description": "For a checklist: task texts, in order." },
             "link": { "type": "object", "description": "Optional link from the new item, e.g. { \"type\": \"describes\", \"to\": \"d1#OpQueue\" }.",
-                "properties": { "type": { "type": "string", "enum": ["describes", "comments", "implements", "depends-on"] }, "to": r("A ref or element ref.") },
+                "properties": { "type": { "type": "string", "enum": ["describes", "comments", "implements", "depends-on", "feeds", "updates"] }, "to": r("A ref or element ref."), "view": r("For feeds into an app: the view of the new item it reads, e.g. frontmatter.") },
                 "required": ["type", "to"] },
             "collides": { "type": "boolean", "description": "Optional, default true: the board moves the item aside when something lands on it. False fixes it in place." },
             "request_id": request_id,
         },
         "required": ["board", "kind"],
     });
+    let mut app_create = json!({
+        "type": "object",
+        "properties": {
+            "board": board, "title": r("The app's title, shown on its card."),
+            "source": r("A program, whose first line is exactly `openui 1` (at most 16 KiB), or a whole HTML document, starting with <!doctype html> (at most 256 KiB). app_guide describes both."),
+            "run": { "type": "string", "enum": ["auto", "manual"], "description": "auto (default): runs about a second after what it reads changes. manual: runs only when asked." },
+            "literals": { "type": "object", "description": "Optional named values the app reads with no link, e.g. { \"rate\": 0.05 }." },
+            "width": { "type": "integer", "minimum": 160, "maximum": 1600, "description": "Optional, in pixels; default 360. A wide chart or table wants 600 or more." },
+            "height": { "type": "integer", "minimum": 120, "maximum": 1200, "description": "Optional, in pixels; default 240. The card also grows by itself to fit what the app shows." },
+            "link": { "type": "object", "description": "Optional link from the new app, e.g. { \"type\": \"updates\", \"to\": \"c1\" }.",
+                "properties": { "type": { "type": "string", "enum": ["describes", "comments", "implements", "depends-on", "feeds", "updates"] }, "to": r("A ref."), "view": r("For feeds: outputs.") },
+                "required": ["type", "to"] },
+            "request_id": request_id,
+        },
+        "required": ["board", "title", "source"],
+    });
+    placement(&mut app_create);
     placement(&mut create);
     let layout = |schema: &mut Value| {
-        schema["properties"]["layout"] = json!({ "type": "string", "enum": ["row", "column", "grid"], "description": "Line the items up in reading order, as one block." });
+        schema["properties"]["layout"] = json!({ "type": "string", "enum": ["row", "column", "grid"], "description": "Line the items up, in the order refs gives them, as one block." });
         schema["properties"]["columns"] = json!({ "type": "integer", "description": "For a grid: how many across (default: about square)." });
         schema["properties"]["gap"] = json!({ "type": "number", "description": "Space between items in a layout, default 24." });
     };
@@ -857,8 +883,8 @@ fn tools(manage_boards: bool) -> Value {
           "description": "A board as a table of contents in Markdown: frames and groups as sections, one line per item (ref, kind, title, size, links in and out), checklist progress, broken links, the revision and the last change. No source; read items with item_read. Pass focus: \"g3\" to list one frame in full when the overview says it was cut short.",
           "inputSchema": { "type": "object", "properties": { "board": board, "focus": r("Optional: a group ref to list in full.") }, "required": ["board"] }, "annotations": read_only },
         { "name": "item_read", "title": "Read one item",
-          "description": "One item in full: a note's or diagram's numbered source (100 lines at a time; pass offset for more), a diagram's elements, edges and the links on each element, a checklist's tasks with their state and who changed them, an image's text description and visible text when the server has a vision model, and the item's revision (pass it to item_edit as base_rev). A note's status (decision or question) is on the first line; an accepted decision ends with how to treat it.",
-          "inputSchema": { "type": "object", "properties": { "board": board, "ref": r("e.g. d2, n4, c1."), "offset": { "type": "integer", "description": "First line to show, 0-based." } }, "required": ["board", "ref"] }, "annotations": read_only },
+          "description": "One item in full: a note's or diagram's numbered source (100 lines at a time; pass offset for more), a diagram's elements, edges and the links on each element, a checklist's tasks with their state and who changed them, an image's text description and visible text when the server has a vision model, an app's inventory (each input with where it comes from, inputs it declares that nothing supplies, its run mode, its latest outputs and who ran them, what it feeds and updates; its source only with source: true), and the item's revision (pass it to item_edit as base_rev). A note's status (decision or question) is on the first line; an accepted decision ends with how to treat it.",
+          "inputSchema": { "type": "object", "properties": { "board": board, "ref": r("e.g. d2, n4, c1."), "offset": { "type": "integer", "description": "First line to show, 0-based." }, "source": { "type": "boolean", "description": "For an app: also show its source, as data." } }, "required": ["board", "ref"] }, "annotations": read_only },
         { "name": "trace", "title": "Follow an item or element",
           "description": "Everything around one thing. For a diagram element (d1#OpQueue): its edges in the diagram, what links to it, and name matches elsewhere (the same name in another diagram, a note or a task — matches, not links). For an item: every link in and out, with the item at the other end. Linked decisions and open questions come first, with their status.",
           "inputSchema": { "type": "object", "properties": { "board": board, "ref": r("An item ref (c1) or element ref (d1#OpQueue).") }, "required": ["board", "ref"] }, "annotations": read_only },
@@ -871,17 +897,36 @@ fn tools(manage_boards: bool) -> Value {
         { "name": "item_view", "title": "Look at an image",
           "description": "An image item's pixels, as the board shows it (cropped if cropped), at about the width you ask for, after its text description when the server has one. Only images: read everything else with item_read.",
           "inputSchema": { "type": "object", "properties": { "board": board, "ref": r("An image ref, e.g. i1."), "width": { "type": "integer", "description": "Pixels wide, default 1024." } }, "required": ["board", "ref"] }, "annotations": read_only },
+        { "name": "item_views", "title": "Read an item as data",
+          "description": "An item as structured data rather than source: a note's text, markdown, frontmatter (an object) or tables (rows keyed by their headers); a diagram's text or graph (elements and edges); a checklist's text or tasks; an image's text (its description) or asset (type, size, URL); a group's members. Without view, lists the views the item offers. Each answer carries the revision it was derived from.",
+          "inputSchema": { "type": "object", "properties": { "board": board, "ref": r("An item or group ref, e.g. n3 or g2."), "view": r("Optional: e.g. frontmatter, tables, graph, tasks, members.") }, "required": ["board", "ref"] }, "annotations": read_only },
         { "name": "item_create", "title": "Add a note, diagram, checklist or image",
           "description": "Adds an item, placed by the server next to (near, below, right_of) or inside (in) something you name, optionally with a link from it, all in one step. Example: a note that explains a node — kind \"note\", source \"…\", near \"d1\", link { type \"describes\", to \"d1#OpQueue\" }. Returns the new ref.",
           "inputSchema": create, "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
-        { "name": "item_edit", "title": "Edit a note's or diagram's source",
-          "description": "Changes source, either by replacing one exact passage (old → new; old must occur exactly once) or with the whole new source. base_rev is the revision you read; if someone changed the item since, the edit is refused and you are told what changed. For diagrams the result lists elements added and removed and links broken or repaired. Changing an accepted decision, or moving a note's status anywhere but proposed or open, waits for your person's confirmation; when they cannot be asked, write a proposed decision that supersedes it instead.",
+        { "name": "app_create", "title": "Add an app",
+          "description": "Adds an app, which reads the items that feed it, draws on the board and publishes outputs. Write a program: call app_guide first, it has the whole language. One, whole:\nopenui 1\n$t = null\nroot = App([Figure(\"Total\", total)], {total: total})\ntotal = @Sum($t.rows.Cost)\nThat is all of the source. Then call link(from: \"n1\", to: \"a1\", type: \"feeds\", view: \"tables\", path: \"0\", name: \"t\"): path \"0\" is the note's first table. Write an HTML document instead only for what the language has no component for: a drawing of its own, or controls beyond a slider. Placed like item_create, optionally with a link from it (e.g. { type \"updates\", to \"c1\" }). Returns the new ref and the inputs to connect with link(type: \"feeds\"). Then app_run it: that says what is wrong with a program, in words to fix it by.",
+          "inputSchema": app_create, "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
+        { "name": "app_guide", "title": "How to write an app",
+          "description": "The app language in full: syntax, inputs, every component and function with its arguments, limits and worked programs; then how an app that is an HTML document works. Read it before writing or changing an app's source.",
+          "inputSchema": { "type": "object", "properties": {} }, "annotations": read_only },
+        { "name": "app_run", "title": "Run an app",
+          "description": "Runs an app on what feeds it now and waits up to 30 seconds for its outputs. An app runs in the client of a person who has the board open with canvas apps on, on screen or hidden: when nobody does, the result is needs_viewer and nothing changes. An app already up to date returns its current output without running. Its output and any tasks it sets are credited to you for your person.",
+          "inputSchema": { "type": "object", "properties": { "board": board, "ref": r("The app, e.g. a1."), "request_id": request_id }, "required": ["board", "ref"] },
+          "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
+        { "name": "item_edit", "title": "Edit a note, diagram or app",
+          "description": "Changes source, either by replacing one exact passage (old → new; old must occur exactly once) or with the whole new source. base_rev is the revision you read; if someone changed the item since, the edit is refused and you are told what changed. For diagrams the result lists elements added and removed and links broken or repaired. Changing an accepted decision, or moving a note's status anywhere but proposed or open, waits for your person's confirmation; when they cannot be asked, write a proposed decision that supersedes it instead. For an app: title, source (old and new, or the whole source with base_rev), literals (null clears one), run, width and height, any of them in one call; base_rev is needed only with source.",
           "inputSchema": { "type": "object", "properties": {
-              "board": board, "ref": r("A note or diagram ref."), "base_rev": { "type": "integer", "description": "The item revision item_read showed." },
+              "board": board, "ref": r("A note, diagram or app ref."), "base_rev": { "type": "integer", "description": "The item revision item_read showed. For an app, only with source." },
               "old": r("An exact passage of the current source, occurring once."),
               "new": r("What replaces old (may be empty)."),
-              "source": r("The whole new source, instead of old and new."), "request_id": request_id },
-            "required": ["board", "ref", "base_rev"] },
+              "source": r("The whole new source, instead of old and new."),
+              "title": r("For an app: a new title."),
+              "literals": { "type": "object", "description": "For an app: literals to set; a null value clears that one." },
+              "run": { "type": "string", "enum": ["auto", "manual"], "description": "For an app: its run mode." },
+              "width": { "type": "integer", "minimum": 160, "maximum": 1600, "description": "For an app: its card's width in pixels." },
+              "height": { "type": "integer", "minimum": 120, "maximum": 1200, "description": "For an app: its card's height in pixels; it still grows to fit what the app shows." },
+              "request_id": request_id },
+            "required": ["board", "ref"] },
           "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
         { "name": "tasks", "title": "Change a checklist",
           "description": "Several changes to one checklist at once, applied together: add tasks, set a task's state (todo, doing, done, blocked) or text, remove tasks, retitle. Each change touches only its own task, so people can work on the same list.",
@@ -894,9 +939,13 @@ fn tools(manage_boards: bool) -> Value {
             "required": ["board", "ref"] },
           "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
         { "name": "link", "title": "Link two things",
-          "description": "A typed link from one ref to another; either end may be a diagram element (d1#OpQueue). from describes / comments on / implements / depends on to. If the two are already linked, the link's type is changed instead.",
+          "description": "A typed link from one ref to another; either end may be a diagram element (d1#OpQueue). from describes / comments on / implements / depends on to. Two link types carry data between whole items: from feeds an app (with view: the view of from it reads, e.g. frontmatter or outputs; optionally path, one field within it such as age or 0.rows, and name, the input name the app reads it under), and an app updates a checklist (its runs may set that checklist's tasks). A feeds link that would make an app read its own output is refused. If the two are already linked, the link's type is changed instead.",
           "inputSchema": { "type": "object", "properties": { "board": board, "from": r("e.g. n4"), "to": r("e.g. d3#RetryPolicy"),
-              "type": { "type": "string", "enum": ["describes", "comments", "implements", "depends-on"] }, "request_id": request_id },
+              "type": { "type": "string", "enum": ["describes", "comments", "implements", "depends-on", "feeds", "updates"] },
+              "view": r("For feeds: the view of from the app reads (item_views lists them)."),
+              "path": r("For feeds, optional: one field within the view, dot-separated, e.g. age or 0.rows. Empty clears it."),
+              "name": r("For feeds, optional: the input name the app reads it under, e.g. age. Empty clears it."),
+              "request_id": request_id },
             "required": ["board", "from", "to", "type"] },
           "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false } },
         { "name": "unlink", "title": "Remove a link",
@@ -906,15 +955,25 @@ fn tools(manage_boards: bool) -> Value {
         { "name": "arrange", "title": "Move items",
           "description": "Moves items next to (near, below, right_of) or into (in) something else, without coordinates; lines them up as a row, column or grid (layout); turns their collision on or off; or takes them out of their group. Also sets the board's centerpiece, what people open it on. Items with links are placed to keep those links short. The result says where each went, how long its links are and what they cross, and what was moved aside.",
           "inputSchema": arrange, "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
+        { "name": "tidy", "title": "Tidy items",
+          "description": "Rearranges a set of items in one step, for a readable board: a short note that describes or comments on something in the set docks beside the element it names (up to four per item, within its frame), a checklist that implements something sits below it, frames stay packed together, links pull related things close, nothing overlaps, and nothing outside the set moves. The set: refs, or a frame's members (in), or with neither every item that has collision on. The result gives the layout's score before and after (overlaps, links through items, crossings, median link length). dry_run: true reports the score without moving anything.",
+          "inputSchema": { "type": "object", "properties": {
+              "board": board,
+              "refs": { "type": "array", "items": { "type": "string" }, "description": "Items to tidy, e.g. [\"d1\", \"n3\", \"n4\"]." },
+              "in": r("Instead of refs: a frame or group (g ref) whose members to tidy."),
+              "dry_run": { "type": "boolean", "description": "Only say what tidying would change." },
+              "request_id": request_id },
+            "required": ["board"] },
+          "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
         { "name": "group_create", "title": "Group or frame items",
-          "description": "Puts items into a new group, framed and titled if you like, packed together in reading order (a grid by default, or layout: row or column). The group then moves as one; anything it now covers is moved aside. Returns the group's ref.",
+          "description": "Puts items into a new group, framed and titled if you like, packed together in the order refs gives them (a grid by default, or layout: row or column). The group then moves as one; anything it now covers is moved aside. Returns the group's ref.",
           "inputSchema": group_create, "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
         { "name": "item_delete", "title": "Delete an item",
           "description": "Deletes an item and every link to or from it. The result includes the deleted content, so it can be recreated if asked. Prefer editing.",
           "inputSchema": { "type": "object", "properties": { "board": board, "ref": r("The item."), "request_id": request_id }, "required": ["board", "ref"] },
           "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false } },
     ]);
-    if manage_boards {
+    {
         let list = tools.as_array_mut().unwrap();
         list.extend([
             json!({ "name": "board_create", "title": "Create a board",
@@ -938,7 +997,17 @@ fn tools(manage_boards: bool) -> Value {
     tools
 }
 
+/// The app language's reference, made from the components the board has
+/// (`web/src/features/canvas/openui/reference.test.ts`), then the HTML apps'.
+const APP_LANGUAGE: &str = include_str!("app_language.md");
+const APP_HTML: &str = include_str!("app_html.md");
+
+fn app_guide() -> String {
+    format!("{APP_LANGUAGE}\n{APP_HTML}")
+}
+
 fn guide() -> String {
+    let apps = app_guide();
     format!(
         "# Working on a Visarium board\n\n{INSTRUCTIONS}\n\n## Example calls\n\n\
 - desk {{}}\n\
@@ -950,17 +1019,29 @@ fn guide() -> String {
 - changes {{ \"board\": \"Offline sync\", \"since_rev\": 412 }}\n\
 - item_read {{ \"board\": \"Offline sync\", \"ref\": \"i1\" }} (an image: its description and visible text, when the server has a vision model)\n\
 - item_view {{ \"board\": \"Offline sync\", \"ref\": \"i1\", \"width\": 1024 }}\n\
+- item_views {{ \"board\": \"Offline sync\", \"ref\": \"n2\", \"view\": \"tables\" }}\n\
 - item_create {{ \"board\": \"Offline sync\", \"kind\": \"note\", \"source\": \"OpQueue drains on reconnect.\", \"near\": \"d1\", \"link\": {{ \"type\": \"describes\", \"to\": \"d1#OpQueue\" }}, \"request_id\": \"note-opqueue-1\" }}\n\
 - item_create {{ \"board\": \"Offline sync\", \"kind\": \"image\", \"url\": \"https://example.com/light.jpg\", \"near\": \"n2\", \"link\": {{ \"type\": \"comments\", \"to\": \"n2\" }} }}\n\
 - item_create {{ \"board\": \"Offline sync\", \"kind\": \"checklist\", \"title\": \"Plan\", \"tasks\": [\"Spike\", \"Ship\"], \"below\": \"d2\", \"link\": {{ \"type\": \"implements\", \"to\": \"d2\" }} }}\n\
 - item_edit {{ \"board\": \"Offline sync\", \"ref\": \"d3\", \"base_rev\": 4, \"old\": \"RetryLoop[\", \"new\": \"RetryPolicy[\" }}\n\
 - tasks {{ \"board\": \"Offline sync\", \"ref\": \"c1\", \"set\": [{{ \"task\": \"t6\", \"state\": \"done\" }}], \"add\": [{{ \"text\": \"Write the runbook\" }}] }}\n\
 - link {{ \"board\": \"Offline sync\", \"from\": \"n4\", \"to\": \"d3#RetryPolicy\", \"type\": \"describes\" }}\n\
+- app_create {{ \"board\": \"Offline sync\", \"title\": \"Premium\", \"source\": \"openui 1\\n$age = null\\nroot = App([Figure(\\\"Premium\\\", p)], {{premium: p}})\\np = $age * 30\", \"near\": \"n3\", \"link\": {{ \"type\": \"updates\", \"to\": \"c1\" }} }}\n\
+- app_create {{ \"board\": \"Offline sync\", \"title\": \"Rack A1\", \"source\": \"<!doctype html>… <script type=\\\"application/json\\\" id=\\\"data\\\">{{…}}</script> …\", \"right_of\": \"d1\", \"run\": \"manual\", \"literals\": {{ \"units\": 42 }} }}\n\
+- link {{ \"board\": \"Offline sync\", \"from\": \"n3\", \"to\": \"a1\", \"type\": \"feeds\", \"view\": \"frontmatter\" }}\n\
+- link {{ \"board\": \"Offline sync\", \"from\": \"n3\", \"to\": \"a1\", \"type\": \"feeds\", \"view\": \"frontmatter\", \"path\": \"age\", \"name\": \"age\" }}\n\
+- app_guide {{}}\n\
+- app_run {{ \"board\": \"Offline sync\", \"ref\": \"a1\" }}\n\
+- item_read {{ \"board\": \"Offline sync\", \"ref\": \"a1\", \"source\": true }}\n\
+- item_edit {{ \"board\": \"Offline sync\", \"ref\": \"a1\", \"old\": \"Premuim\", \"new\": \"Premium\" }}\n\
+- item_edit {{ \"board\": \"Offline sync\", \"ref\": \"a1\", \"literals\": {{ \"rate\": 0.05 }}, \"run\": \"manual\" }}\n\
 - unlink {{ \"board\": \"Offline sync\", \"from\": \"n4\", \"to\": \"d3#Backoff\" }}\n\
 - arrange {{ \"board\": \"Offline sync\", \"refs\": [\"n3\", \"n4\"], \"in\": \"g2\" }}\n\
 - arrange {{ \"board\": \"Offline sync\", \"refs\": [\"i1\", \"i2\", \"i3\", \"i4\"], \"layout\": \"grid\", \"columns\": 2, \"below\": \"n1\" }}\n\
 - arrange {{ \"board\": \"Offline sync\", \"refs\": [\"n3\"], \"collides\": false }}\n\
 - arrange {{ \"board\": \"Offline sync\", \"centerpiece\": \"g1\" }}\n\
+- tidy {{ \"board\": \"Offline sync\", \"in\": \"g2\" }}\n\
+- tidy {{ \"board\": \"Offline sync\", \"dry_run\": true }}\n\
 - group_create {{ \"board\": \"Offline sync\", \"refs\": [\"i1\", \"i2\", \"n4\"], \"title\": \"Moodboard\" }}\n\
 - item_delete {{ \"board\": \"Offline sync\", \"ref\": \"n5\" }}\n\
 - board_create {{ \"title\": \"Offline sync, v2\", \"request_id\": \"board-v2-1\" }}\n\
@@ -977,6 +1058,7 @@ Board management tools are listed only with the *Manage boards* grant (Settings 
 - Put notes beside what they explain and link them; put plans in checklists, not notes.\n\
 - Create an item with its link in one call: the server places it to keep the link short.\n\
 - Your items have collision on: when something grows into them or lands on them, the board moves them aside, and the result says so. Items people place have it off and never move. Items made before collision existed have it off too; arrange(collides: true) turns it on.\n\
-- Write results and board_read describe layout in words — link lengths, crossings, overlaps — so you never need to look at the board.\n"
+- After adding several items and links, tidy them (refs, or in: the frame) instead of arranging one by one; board_read's layout score says whether the board needs it.\n\
+- Write results and board_read describe layout in words — link lengths, crossings, overlaps — so you never need to look at the board.\n\n{apps}"
     )
 }

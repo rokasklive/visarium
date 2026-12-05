@@ -112,6 +112,12 @@ describe('stage camera', () => {
     expect(attrs).toEqual({ x: 300, y: 260, scaleX: 2, scaleY: 2 });
     // world (50,20) -> 300 + 50*2 = 400 = half of 800. Centred.
   });
+
+  it('puts the stage on whole pixels, so a pan never shifts pixel-snapped labels against the rest', () => {
+    const attrs = toStageAttrs({ x: 50.3, y: 20.7, zoom: 0.53 }, { width: 801, height: 600 });
+    expect(Number.isInteger(attrs.x) && Number.isInteger(attrs.y)).toBe(true);
+    expect(Math.abs(attrs.x - (400.5 - 50.3 * 0.53))).toBeLessThanOrEqual(0.5);
+  });
 });
 
 describe('crop', () => {

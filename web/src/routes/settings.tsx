@@ -19,6 +19,7 @@ import {
 import { type LocalPort, localPort, setLocalPort } from '~/api/desktop';
 import { type Account, providerStart, useSession } from '~/api/session';
 import { useDevicePref } from '~/app/device-prefs';
+import { useCanvasApps } from '~/app/labs';
 import { setThemeChoice, type ThemeChoice, themeChoice } from '~/app/theme';
 import { CopyField, GhostButton, SectionHeading, TextField } from '~/components/settings-ui';
 import { WHEEL_ZOOMS_KEY } from '~/features/canvas/camera-keys';
@@ -54,6 +55,7 @@ function Settings() {
     ['agents', 'Agents', !!me],
     ['appearance', 'Appearance', true],
     ['canvas', 'Canvas', true],
+    ['labs', 'Labs', true],
     ['diagnostics', 'Diagnostics', !!me],
     ['about', 'About', !!me],
   ];
@@ -94,6 +96,7 @@ function Settings() {
         {me ? <AgentsSection singleUser={!shared} /> : null}
         <AppearanceSection />
         <CanvasSection />
+        <LabsSection />
         {me?.role && me.role !== 'member' && shared ? (
           <p className="mb-6 border-b border-line pb-6 text-ink-dim">
             Accounts, invitations and sign-in for this instance are in{' '}
@@ -191,6 +194,21 @@ function CanvasSection() {
         />
         Scroll wheel zooms
         <span className="text-ink-dim">(off: two-finger scroll pans and pinch zooms)</span>
+      </label>
+    </section>
+  );
+}
+
+/** Experiments, off by default, kept on the account (app/labs.ts). */
+function LabsSection() {
+  const [apps, setApps] = useCanvasApps();
+  return (
+    <section id="labs" className="mb-6 scroll-mt-6 border-b border-line pb-6">
+      <SectionHeading>Labs</SectionHeading>
+      <label className="flex items-center gap-2 text-ink" data-testid="canvas-apps-setting">
+        <input type="checkbox" checked={apps} onChange={(e) => setApps(e.target.checked)} />
+        Canvas apps
+        <span className="text-ink-dim">(interactive app items; they run in the desktop app)</span>
       </label>
     </section>
   );

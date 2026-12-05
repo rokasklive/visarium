@@ -2,6 +2,7 @@ import {
   asAssetId,
   asCanvasId,
   asItemId,
+  asLinkId,
   CanvasDocument,
   type CanvasOperationBody,
   newGroupId,
@@ -37,7 +38,12 @@ export const GENERATED_BOARDS: Readonly<Record<string, number>> = {
    * exercise a byte budget — see OPEN_QUESTIONS Q7.
    */
   assets: 2_000,
+  /** The large board with a few hundred links, for routing's frame budget. */
+  links: 100_000,
 };
+
+/** Links on a generated board, by name; the rest have none. */
+export const GENERATED_LINKS: Readonly<Record<string, number>> = { links: 300 };
 
 export interface BoardSpec {
   readonly count: number;
@@ -62,6 +68,8 @@ export interface BoardSpec {
   readonly assets?: readonly BenchAsset[];
   /** Group every Nth run of items, so aggregation has groups to outline. */
   readonly groupSize?: number;
+  /** Links between items placed in one run, so they are local as people draw them. */
+  readonly links?: number;
 }
 
 /** mulberry32 — 4 lines of seeded PRNG, no dependency. */
@@ -91,6 +99,7 @@ export function buildBoard(spec: BoardSpec): CanvasDocument {
     images = [],
     assets = [],
     groupSize = 0,
+    links = 0,
   } = spec;
 
   const rng = random(seed);
@@ -161,6 +170,21 @@ export function buildBoard(spec: BoardSpec): CanvasDocument {
       const memberIds = Array.from({ length: groupSize }, (_, k) => asItemId(`b-${start + k}`));
       doc.apply({ type: 'group.create', groupId: newGroupId(), memberIds } as CanvasOperationBody);
     }
+  }
+
+  // Spread across the board: item k*step links to the next one or two.
+  const step = Math.max(2, Math.floor(count / Math.max(1, links)));
+  for (let k = 0; k < links; k++) {
+    const from = k * step;
+    const to = from + 1 + (k % 2);
+    if (to >= count) break;
+    doc.apply({
+      type: 'link.add',
+      linkId: asLinkId(`l-${k}`),
+      from: { itemId: asItemId(`b-${from}`) },
+      to: { itemId: asItemId(`b-${to}`) },
+      linkType: 'depends-on',
+    });
   }
 
   return doc;
