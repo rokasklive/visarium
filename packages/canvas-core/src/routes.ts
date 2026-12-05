@@ -151,8 +151,12 @@ export interface CoarseRoute {
 export interface RouteOptions {
   /** Ports to use instead of the sides' middles. */
   readonly ports?: Ports;
-  /** Extra cost of stepping onto a cell (bundles and lanes), and a factor on it. */
-  readonly cellCost?: ((key: string) => { add: number; factor: number }) | undefined;
+  /**
+   * Extra cost of stepping onto cell (x, y) (bundles and lanes), and a factor
+   * on it. Called for every step the search weighs, so it takes numbers and
+   * may hand back the same object each time.
+   */
+  readonly cellCost?: ((x: number, y: number) => { add: number; factor: number }) | undefined;
 }
 
 /**
@@ -238,9 +242,11 @@ export function routeOne(
       const nj = j + dy;
       if (!inGrid(ni, nj, w, h)) continue;
       const ncell = nj * w + ni;
-      const extra = opts.cellCost?.(`${minX + ni},${minY + nj}`) ?? { add: 0, factor: 1 };
-      let step = (dx !== 0 && dy !== 0 ? SQRT2 : 1) * (weight[ncell] as number) * extra.factor;
-      step += extra.add;
+      let step = (dx !== 0 && dy !== 0 ? SQRT2 : 1) * (weight[ncell] as number);
+      if (opts.cellCost) {
+        const extra = opts.cellCost(minX + ni, minY + nj);
+        step = step * extra.factor + extra.add;
+      }
       if (nd !== d) step += TURN_COST;
       if (ni === gx && nj === gy && nd !== endDir) step += TURN_COST;
       const ns = ncell * 8 + nd;
@@ -296,11 +302,19 @@ class Heap {
     return fa < fb || (fa === fb && (this.#n[a] as number) < (this.#n[b] as number));
   }
   #swap(a: number, b: number) {
-    for (const arr of [this.#f, this.#s, this.#n]) {
-      const t = arr[a] as number;
-      arr[a] = arr[b] as number;
-      arr[b] = t;
-    }
+    // Each array by hand: this runs for every step of every search.
+    const f = this.#f;
+    const s = this.#s;
+    const n = this.#n;
+    const tf = f[a] as number;
+    f[a] = f[b] as number;
+    f[b] = tf;
+    const ts = s[a] as number;
+    s[a] = s[b] as number;
+    s[b] = ts;
+    const tn = n[a] as number;
+    n[a] = n[b] as number;
+    n[b] = tn;
   }
   push(f: number, s: number) {
     this.#f.push(f);
@@ -416,11 +430,15 @@ export function routeAll(
   const placed = spreadPorts(reqs);
   const byId = new Map(reqs.map((r) => [r.id, r]));
   const usage = new Map<string, Set<string>>();
+  // The same, keyed by number for the search's hot loop (cellKey).
+  const usageAt = new Map<number, Set<string>>();
   const use = (id: string, cells: readonly string[]) => {
     for (const c of cells) {
       const s = usage.get(c) ?? new Set();
       s.add(id);
       usage.set(c, s);
+      const [x, y] = c.split(',').map(Number) as [number, number];
+      usageAt.set(cellKey(x, y), s);
     }
   };
   const coarse = new Map<string, CoarseRoute>();
@@ -442,18 +460,19 @@ export function routeAll(
       return !!o && (o.fromItem === r.fromItem || o.toItem === r.toItem);
     };
     const hasUsage = usage.size > 0;
+    const extra = { add: 0, factor: 1 };
     const c = routeOne(r.from, r.to, obstaclesOf(r, obstacles), {
       ports: p,
       cellCost: hasUsage
-        ? (key) => {
-            const s = usage.get(key);
-            if (!s) return { add: 0, factor: 1 };
-            let add = 0;
-            let factor = 1;
-            for (const o of s)
-              if (shares(o)) factor = BUNDLE_FACTOR;
-              else add += LANE_COST;
-            return { add, factor };
+        ? (x, y) => {
+            extra.add = 0;
+            extra.factor = 1;
+            const s = usageAt.get(cellKey(x, y));
+            if (s)
+              for (const o of s)
+                if (shares(o)) extra.factor = BUNDLE_FACTOR;
+                else extra.add += LANE_COST;
+            return extra;
           }
         : undefined,
     });
@@ -468,6 +487,9 @@ export function routeAll(
   }
   return { routes, coarse };
 }
+
+/** A grid cell as one number: exact for any board under 2^26 cells a side. */
+const cellKey = (x: number, y: number) => (x + 2 ** 25) * 2 ** 26 + (y + 2 ** 25);
 
 const obstaclesOf = (r: RouteRequest, all: readonly Rect[]) =>
   r.own?.length ? all.filter((o) => !r.own?.some((x) => same(o, x))) : all;

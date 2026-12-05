@@ -5,6 +5,7 @@ import {
   DEFAULT_APPEARANCE,
   FULL_CROP,
   type Link,
+  type Vec2,
 } from '@visarium/canvas-core';
 import { describe, expect, it } from 'vitest';
 import type { Layout } from './layout';
@@ -356,6 +357,30 @@ describe('routed links (canvas/link-routing)', () => {
     expect(routes.easing(1050)).toBe(true);
     expect(routes.path('far', 1, 1050)).not.toEqual(settled);
     expect(routes.easing(1500)).toBe(false);
+  });
+
+  it('a card settling by a few units moves its link ends and reroutes nothing', () => {
+    const routes = new LinkRoutes();
+    // 130 wide: a 3-unit change stays within its half cell and its first cell.
+    const a = box(0, 0, 130);
+    const b = box(600, 0);
+    const wall = box(300, -60, 60, 200);
+    const req = (from: typeof a) => ({ id: 'l', fromItem: 'a', toItem: 'b', from, to: b });
+    let gathered = 0;
+    const gather = () => {
+      gathered++;
+      return [a, b, wall];
+    };
+    routes.update([req(a)], gather, 0, 0);
+    const before = routes.path('l', 1, 0) as Vec2[];
+    // Its text laid out: the card is 3 units narrower, the document unchanged.
+    const settled = { ...a, maxX: a.maxX - 3 };
+    routes.update([req(settled)], gather, 10, 0);
+    const after = routes.path('l', 1, 10) as Vec2[];
+    expect(gathered).toBe(1);
+    expect(routes.easing(10)).toBe(false);
+    expect((after[0] as Vec2).x).toBeCloseTo((before[0] as Vec2).x - 3);
+    expect(after.length).toBe(before.length);
   });
 });
 

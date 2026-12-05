@@ -20,15 +20,19 @@ import {
   type Link,
   type LinkId,
   type LinkType,
+  type Port,
+  type Ports,
   polylineMiddle,
   ports as portsOf,
   type Rect,
+  ROUTE_CELL,
   type RoutedLink,
   type RouteRequest,
   resample,
   routeAll,
   SEMANTIC_LINK_TYPES,
   sampleCurve,
+  spreadPorts,
   type Transform,
   type Vec2,
 } from '@visarium/canvas-core';
@@ -629,6 +633,8 @@ const PAD_TO = 6;
  */
 export class LinkRoutes {
   #key = '';
+  /** `#key` with every box to the half cell: what the routes themselves depend on. */
+  #cellKey = '';
   #coarse = new Map<string, CoarseRoute>();
   #linkKeys = new Map<string, string>();
   #routes = new Map<string, RoutedLink>();
@@ -659,6 +665,13 @@ export class LinkRoutes {
     const key = `${version}|${reqs.map((r) => `${r.id}:${rk(r.from)}>${rk(r.to)}`).join(';')}`;
     if (key === this.#key) return;
     this.#key = key;
+    const placed = spreadPorts(reqs);
+    // A card settling into its first layout moves its box a few units without
+    // the document changing. While no box crosses a half cell, the grid every
+    // route was found on is the same: move the ends, route nothing.
+    const cellKey = `${version}|${reqs.map((r) => `${r.id}:${hk(r.from)}>${hk(r.to)}`).join(';')}`;
+    if (cellKey === this.#cellKey && this.#moveEnds(placed)) return;
+    this.#cellKey = cellKey;
     const obstacles = gather();
     const keep = new Map<string, CoarseRoute>();
     const keys = new Map<string, string>();
@@ -666,7 +679,9 @@ export class LinkRoutes {
       const k = linkKey(r, obstacles);
       keys.set(r.id, k);
       const old = this.#coarse.get(r.id);
-      if (old && this.#linkKeys.get(r.id) === k) keep.set(r.id, old);
+      const p = placed.get(r.id);
+      if (old && p && this.#linkKeys.get(r.id) === k && sameCells(old.ports, p))
+        keep.set(r.id, withEnds(old, p));
     }
     const before = this.#paths;
     const { routes, coarse } = routeAll(reqs, obstacles, keep);
@@ -684,6 +699,26 @@ export class LinkRoutes {
       const next = this.#path(id);
       if (next && !samePath(old, next)) this.#ease.set(id, { from: resample(old, 32), start: now });
     }
+  }
+
+  /**
+   * Put every route's ends on `placed`, if each still leaves and enters the
+   * same sides from the same cells; else change nothing and say so.
+   */
+  #moveEnds(placed: ReadonlyMap<string, Ports>): boolean {
+    for (const [id, r] of this.#routes) {
+      const p = placed.get(id);
+      if (!p || !sameCells(r.ports, p)) return false;
+    }
+    for (const [id, r] of this.#routes) {
+      const p = placed.get(id) as Ports;
+      if (samePorts(r.ports, p)) continue;
+      this.#routes.set(id, routeWithEnds(r, p));
+      const c = this.#coarse.get(id);
+      if (c) this.#coarse.set(id, withEnds(c, p));
+      this.#paths.delete(id);
+    }
+    return true;
   }
 
   /** A routed link's path as drawn at `zoom` and time `now`, or undefined if not routed. */
@@ -783,9 +818,69 @@ function padEnds(pts: Vec2[], r: { ports: RoutedLink['ports'] }, zoom: number): 
 
 const rk = (r: Rect) => `${r.minX},${r.minY},${r.maxX},${r.maxY}`;
 
-/** What one link's route depends on: its ends and the items within its search window. */
+/**
+ * A box to the half cell (ROUTE_CELL / 2, which is also ROUTE_MARGIN): the
+ * finest step at which the router's view of it changes. Its cell weights
+ * test cell centres, its margins and search window cell edges, and those
+ * are half a cell apart.
+ */
+const hk = (r: Rect) => {
+  const h = ROUTE_CELL / 2;
+  return `${Math.floor(r.minX / h)},${Math.floor(r.minY / h)},${Math.ceil(r.maxX / h)},${Math.ceil(r.maxY / h)}`;
+};
+
+/** The cell a route starts or ends in: one cell out from its port, as routeOne walks it. */
+const stubCell = (p: Port) =>
+  `${Math.floor((p.at.x + p.normal.x * ROUTE_CELL) / ROUTE_CELL)},${Math.floor((p.at.y + p.normal.y * ROUTE_CELL) / ROUTE_CELL)}`;
+
+/** Whether two sets of ports would be routed alike: same sides, same first and last cells. */
+function sameCells(a: Ports, b: Ports): boolean {
+  return (
+    a.overlap === b.overlap &&
+    a.from.normal.x === b.from.normal.x &&
+    a.from.normal.y === b.from.normal.y &&
+    a.to.normal.x === b.to.normal.x &&
+    a.to.normal.y === b.to.normal.y &&
+    stubCell(a.from) === stubCell(b.from) &&
+    stubCell(a.to) === stubCell(b.to)
+  );
+}
+
+const samePorts = (a: Ports, b: Ports) =>
+  a.from.at.x === b.from.at.x &&
+  a.from.at.y === b.from.at.y &&
+  a.to.at.x === b.to.at.x &&
+  a.to.at.y === b.to.at.y;
+
+/** A coarse route with its ends moved to `p`; its cells stay. */
+function withEnds(c: CoarseRoute, p: Ports): CoarseRoute {
+  return { ...c, ports: p, points: [p.from.at, ...c.points.slice(1, -1), p.to.at] };
+}
+
+/** A finished route with its ends, and the stubs one cell off them, moved to `p`. */
+function routeWithEnds(r: RoutedLink, p: Ports): RoutedLink {
+  const pts = r.points.slice();
+  const n = pts.length;
+  pts[0] = p.from.at;
+  pts[n - 1] = p.to.at;
+  if (!r.direct && n >= 4) {
+    const stub = (q: Port) => ({
+      x: q.at.x + q.normal.x * ROUTE_CELL,
+      y: q.at.y + q.normal.y * ROUTE_CELL,
+    });
+    pts[1] = stub(p.from);
+    pts[n - 2] = stub(p.to);
+  }
+  return { ...r, ports: p, points: pts };
+}
+
+/**
+ * What one link's route depends on: its ends and the items within its search
+ * window, each to the half cell. Exact ends are not part of it: a kept route
+ * takes its new ends (withEnds).
+ */
 function linkKey(r: RouteRequest, obstacles: readonly Rect[]): string {
-  const m = 6 * 24;
+  const m = 6 * ROUTE_CELL;
   const w = {
     minX: Math.min(r.from.minX, r.to.minX) - m,
     minY: Math.min(r.from.minY, r.to.minY) - m,
@@ -795,7 +890,7 @@ function linkKey(r: RouteRequest, obstacles: readonly Rect[]): string {
   const near = obstacles.filter(
     (o) => o.maxX > w.minX && o.minX < w.maxX && o.maxY > w.minY && o.minY < w.maxY,
   );
-  return `${rk(r.from)}>${rk(r.to)}|${near.map(rk).join(';')}`;
+  return `${hk(r.from)}>${hk(r.to)}|${near.map(hk).join(';')}`;
 }
 
 function samePath(a: readonly Vec2[], b: readonly Vec2[]): boolean {
