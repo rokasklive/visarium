@@ -631,6 +631,9 @@ const PAD_TO = 6;
  * nothing they depend on changes, rerouted only where a change reaches, and
  * eased from their old path into their new one.
  */
+/** Zoom steps per doubling that link curves are built for (`path`). */
+const ZOOM_STEPS = 8;
+
 export class LinkRoutes {
   #key = '';
   /** `#key` with every box to the half cell: what the routes themselves depend on. */
@@ -723,8 +726,12 @@ export class LinkRoutes {
 
   /** A routed link's path as drawn at `zoom` and time `now`, or undefined if not routed. */
   path(id: string, zoom: number, now: number): Vec2[] | undefined {
-    if (zoom !== this.#zoom) {
-      this.#zoom = zoom;
+    // Curves are built for the zoom's step (an eighth of a doubling), not the
+    // zoom itself: a zoom gesture rebuilds them a few times, not every frame,
+    // and lanes and end pads stay within 9% of their size on screen.
+    const step = 2 ** (Math.round(Math.log2(zoom) * ZOOM_STEPS) / ZOOM_STEPS);
+    if (step !== this.#zoom) {
+      this.#zoom = step;
       this.#paths = new Map();
     }
     const p = this.#path(id);
