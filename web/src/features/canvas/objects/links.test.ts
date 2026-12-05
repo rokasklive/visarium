@@ -7,7 +7,7 @@ import {
   type Link,
   type Vec2,
 } from '@visarium/canvas-core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Layout } from './layout';
 import {
   anchorBox,
@@ -59,6 +59,15 @@ const layout = {
   svg: () => '',
 } as unknown as Layout;
 const view: ObjectView = { layout, key: 'k', stale: false };
+
+// Routing runs in time slices; a frozen clock lets one slice finish the job,
+// however slow the machine. Tests of slicing set their own clock.
+beforeEach(() => {
+  vi.spyOn(performance, 'now').mockReturnValue(0);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('links', () => {
   it('start with a type that says what they are dragged from', () => {
