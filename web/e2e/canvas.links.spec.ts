@@ -618,3 +618,67 @@ test('links on focus: none drawn at rest, a hovered note draws its own, kept acr
   await expect.poll(async () => (await links(page)).length).toBe(2);
   expect(posted, 'a view setting is never a board operation').toEqual([]);
 });
+
+/** Every string the page draws on a canvas from now on. */
+async function recordText(page: Page) {
+  await page.addInitScript(() => {
+    const drawn = new Set<string>();
+    (window as unknown as { __drawn: Set<string> }).__drawn = drawn;
+    const fill = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+      drawn.add(String(text));
+      return fill.call(this, text, ...rest);
+    };
+  });
+}
+
+/** What one full redraw of the board draws, as text. */
+const drawnNow = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as {
+      __drawn: Set<string>;
+      Konva: { stages: { draw(): void }[] };
+    };
+    w.__drawn.clear();
+    for (const s of w.Konva.stages) s.draw();
+    return [...w.__drawn];
+  });
+
+test('far out, a card too narrow for its link count or fold hint draws neither; back in, both', async ({
+  page,
+}) => {
+  await recordText(page);
+  const LONG = '01a01640-6b72-7d60-968b-88be186f7005';
+  const long = at(LONG, 150, 150, 260, {
+    kind: 'note',
+    source: Array.from({ length: 40 }, (_, i) => `Paragraph ${i} of a long note.`).join('\n\n'),
+  });
+  await stubBoard(page, fiveLinks(), [...five(), long]);
+  const c = await open(page);
+  await page.getByRole('button', { name: 'Links on focus' }).click();
+  await page.mouse.move(c.x + 400, c.y - 300);
+
+  const hint = 'Select to read all ▾';
+  await expect.poll(() => drawnNow(page)).toEqual(expect.arrayContaining(['5 links', hint]));
+
+  const zoom = async (dy: number) => {
+    await page.mouse.move(c.x, c.y);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, dy);
+    await page.keyboard.up('Control');
+    await page.mouse.move(c.x + 400, c.y - 300);
+  };
+  // At about 0.3 the notes are too narrow for their counts and the long note
+  // for its hint; the wider diagram still holds its count.
+  await zoom(120);
+  await expect
+    .poll(async () =>
+      (await drawnNow(page)).filter(
+        (t) => t.startsWith('Select to read') || /^\d+ links?$/.test(t),
+      ),
+    )
+    .toEqual(['6 links']);
+
+  await zoom(-120);
+  await expect.poll(() => drawnNow(page)).toEqual(expect.arrayContaining(['5 links', hint]));
+});
