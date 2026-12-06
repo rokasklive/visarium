@@ -453,11 +453,13 @@ test('a live app takes the pointer only once it is selected', async ({ page }) =
   expect(await pointer()).toBe('none');
   await expect(page.getByTestId('app-run')).toHaveCount(0);
 
-  // The wheel over it moves the board, not the app.
+  // A pinch over it (ctrl+wheel) zooms the board, not the app.
   const before = await rectOf(page, APP);
   const centre = await centreOf(page, APP);
   await page.mouse.move(centre.x, centre.y);
+  await page.keyboard.down('Control');
   await page.mouse.wheel(0, -120);
+  await page.keyboard.up('Control');
   await expect.poll(async () => (await rectOf(page, APP)).width).not.toBe(before.width);
   await expectAligned(page);
 
