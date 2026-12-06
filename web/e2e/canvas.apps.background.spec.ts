@@ -35,6 +35,12 @@ async function outputOf(page: Page, board: string, ref: string) {
   return s.items.find((i) => i.ref === ref)?.output;
 }
 
+// zoomOut turns the wheel to zoom; a plain scroll pans by default
+// (canvas/camera-navigation), which would take the cards off screen.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('visarium.wheelZooms', 'on'));
+});
+
 /** Zoomed out until no app is big enough to be live: every app is a card. */
 async function zoomOut(page: Page) {
   await page.mouse.move(40, 400);
