@@ -9,7 +9,7 @@ import { canvasBox, signedIn } from './session';
  * The M01 benchmark.
  *
  * Not a pass/fail gate — a measurement. It drives the same scripted tour over
- * boards of 1k, 10k and 100k items and writes what it saw to
+ * boards of 1k, 10k and 100k items (and 100k with links) and writes what it saw to
  * `web/bench-results/`, machine and browser included, because a frame time
  * without the machine it was measured on is a number with no meaning.
  *
@@ -31,6 +31,8 @@ const BOARDS = [
   { name: 'small', items: 1_000 },
   { name: 'smoke', items: 10_000 },
   { name: 'large', items: 100_000 },
+  // The large board again, with 300 links routed around its items.
+  { name: 'links', items: 100_000 },
 ] as const;
 
 async function tour(page: Page) {
@@ -76,7 +78,7 @@ async function tour(page: Page) {
 }
 
 for (const board of BOARDS) {
-  test(`benchmark ${board.items} items`, async ({ page }) => {
+  test(`benchmark ${board.name}, ${board.items} items`, async ({ page }) => {
     test.setTimeout(180_000);
 
     const start = Date.now();

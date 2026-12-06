@@ -1,0 +1,11 @@
+openui 1
+$site = null
+$sun = null
+$load = null
+root = App([chart, Text(summary, true)], {worstMonth: worst.m, worstRatio: ratio, shortMonths: short.m, arrayKw: $site.panels * $site.panel_watts / 1000}, summary)
+months = @Each($sun.rows, "r", {m: r.Month, wh: @Round($site.panels * $site.panel_watts * r["Sun hours"] * 0.78)})
+worst = @First(@Sort(months, "wh", "asc"))
+short = @Filter(months, "wh", "<", $load.loadWh)
+ratio = @Round(worst.wh / $load.loadWh, 2)
+chart = BarChart(months.m, [Series("Wh a day", months.wh)], $load.loadWh)
+summary = @Count(short) > 0 ? "Short in " + @Join(short.m) + "; " + worst.m + " covers " + @Round(ratio * 100) + "%" : "Covers every month; " + worst.m + " at " + @Round(ratio * 100) + "%"

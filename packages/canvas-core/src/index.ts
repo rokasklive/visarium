@@ -5,6 +5,7 @@
  * Enforced by `pnpm test` (see boundaries.test.ts), not by good intentions.
  */
 
+export * from './apps';
 export * from './arrange';
 export * from './camera';
 export * from './classify';
@@ -19,6 +20,8 @@ export * from './model';
 export * from './operations';
 export * from './outline';
 export * from './protocol';
+export * from './routes';
 export * from './selection';
 export * from './spatial-index';
+export * from './text-fit';
 export * from './viewport';

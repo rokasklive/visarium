@@ -1,0 +1,7 @@
+openui 1
+$battery_kwh = null
+$load_wh = null
+$reserve = 0.2
+root = App([Figure("Autonomy", days, "days"), Figure("Usable", @Round(usable), "Wh"), Slider("Reserve", $reserve, 0, 0.5, 0.05)], {days: days, usableWh: @Round(usable)}, @Fixed(days, 1) + " days on a full battery, keeping " + @Round($reserve * 100) + "% in reserve")
+usable = $battery_kwh * 1000 * (1 - $reserve)
+days = @Round(usable / $load_wh, 1)

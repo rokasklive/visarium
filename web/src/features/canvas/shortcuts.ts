@@ -24,6 +24,7 @@ const BOARD_SHORTCUTS: readonly Shortcut[] = [
   { keys: ['Space'], label: 'Search', handles: 'spaceTap' },
   { keys: ['Mod', 'F'], label: 'Search', handles: "key.toLowerCase() === 'f'" },
   { keys: ['Space', 'drag'], label: 'Pan', handles: 'spaceHeld.current = true' },
+  { keys: ['Shift', 'T'], label: 'Tidy selection or board', handles: 'void tidy()' },
   { keys: ['P'], label: 'Pause GIFs', handles: "key.toLowerCase() === 'p'" },
   { keys: ['+', '−'], label: 'Zoom in, out', handles: "event.key === '+'" },
   { keys: ['0'], label: 'Zoom to 100%', handles: "event.key === '0' && selection.size === 0" },

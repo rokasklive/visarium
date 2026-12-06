@@ -39,7 +39,11 @@ import {
   originalTransform,
   outlineWithout,
   panBy,
+  polylineMiddle,
   type Rect,
+  ROUTE_CELL,
+  type RouteRequest,
+  rectsIntersect,
   rotateSelection,
   type SelectionMode,
   sameAnchor,
@@ -58,6 +62,7 @@ import {
   toWorld,
   transformBounds,
   unionRects,
+  type Vec2,
   type VisibleItem,
   visibleEdges,
   visibleWorldRect,
@@ -99,10 +104,11 @@ import {
   Transformer,
 } from 'react-konva';
 import { assetsById } from '~/api/assets';
-import { loadSnapshotInto, reportElements } from '~/api/boards';
+import { loadSnapshotInto, reportElements, tidyPlan } from '~/api/boards';
 import { type SessionState, sessionKey } from '~/api/session';
 import { loadSharedSnapshotInto } from '~/api/sharing';
 import { getDevicePref, setDevicePref } from '~/app/device-prefs';
+import { useCanvasApps } from '~/app/labs';
 import { useTheme } from '~/app/theme';
 import { useUiStore } from '~/app/ui-store';
 import { DEVTOOLS, INSPECTOR_WIDTH } from '~/devtools';
@@ -140,28 +146,54 @@ import {
 import { ContextMenu } from './context-menu';
 import { useGifs } from './gif';
 import { copyOut, NO_ORIGINALS, NOTICES } from './interchange';
+import { useAppInspector } from './objects/app-inspector';
+import { useAppViews } from './objects/app-view';
 import { nameBlock } from './objects/blocks';
 import { type Block, type Layout, noteHtml } from './objects/layout';
+import { LinkPopover } from './objects/link-popover';
 import {
   anchorAt,
   anchorBox,
   blockAt,
+  cable,
+  chainOf,
   contains,
   type DrawnLink,
+  dataLinkFor,
   defaultLinkType,
+  dragPath,
+  fractionNear,
   groupDrawing,
   groupLinks,
   isTitle,
+  LINK_REACH_PX,
+  LINK_STICK_PX,
+  LinkRoutes,
   labelBox,
   layoutBox,
   linkCounts,
+  linkInReach,
   linkNear,
-  midpoint,
+  linkPhrase,
+  linkTag,
   nextLinkType,
+  pointAlong,
+  Springs,
   segmentBetween,
+  sourceColours,
+  tagAt,
 } from './objects/links';
 import { loadMarkdown, loaded as objectRenderersLoaded } from './objects/loaders';
-import { drawnHeight, isObject, layoutKey, ObjectLayouts, type ObjectView } from './objects/store';
+import { AddMcpApp } from './objects/mcp-add';
+import {
+  drawnHeight,
+  fullHeight,
+  isFolded,
+  isObject,
+  layoutKey,
+  ObjectLayouts,
+  type ObjectView,
+} from './objects/store';
 import { useObjectEditing } from './objects/use-editing';
 import {
   AgentFocusLabels,
@@ -324,7 +356,7 @@ interface FrameEntry {
 type Gesture =
   | { kind: 'none' }
   | { kind: 'pan'; x: number; y: number }
-  | { kind: 'marquee'; origin: { x: number; y: number } };
+  | { kind: 'marquee'; origin: { x: number; y: number }; label?: GroupId | undefined };
 
 export function CanvasSurface({
   doc,
@@ -357,6 +389,7 @@ export function CanvasSurface({
   corner?: ReactNode;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [appsOn] = useCanvasApps();
   /** Dev builds: the inspector beside the board, which gives up its width. */
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const width = inspectorOpen ? Math.max(0, fullWidth - INSPECTOR_WIDTH) : fullWidth;
@@ -464,18 +497,41 @@ export function CanvasSurface({
   // --- links (spec: canvas/links) ---------------------------------------------
   /** The selected link. Selecting a link clears the item selection and back. */
   const [selectedLink, setSelectedLink] = useState<LinkId | null>(null);
+  /** The data link whose popover is open (canvas/links), and a tick it reads the board again on. */
+  const [linkPopover, setLinkPopover] = useState<LinkId | null>(null);
+  const [linkPopoverTick, setLinkPopoverTick] = useState(0);
+  const linkPopoverRef = useRef(linkPopover);
+  linkPopoverRef.current = linkPopover;
   const [hoveredLink, setHoveredLink] = useState<LinkId | null>(null);
+  /**
+   * Where a link's label sits, as a fraction of its length: under the pointer
+   * while it hovers the link, so a long link is handled where you are; kept
+   * once the link is selected, so a click on the line does not move it.
+   * Absent, halfway (canvas/links).
+   */
+  const labelSpots = useRef(new Map<LinkId, number>());
   /**
    * The item under the pointer: its links come forward (canvas/links). A ref,
    * redrawing only the links, so crossing items never re-renders the surface.
    */
   const hoveredItem = useRef<ItemId | null>(null);
   const [linksOnFocus, setLinksOnFocus] = useLinksOnFocus();
+  const [addingMcp, setAddingMcp] = useState(false);
   /** For the key handler, which is bound once: flips the setting as it is now. */
   const toggleLinksOnFocus = useRef(() => {});
   toggleLinksOnFocus.current = () => setLinksOnFocus(!linksOnFocus);
   /** Every link as last drawn, for hit-testing: the shape draws from live positions. */
   const drawnLinks = useRef<DrawnLink[]>([]);
+  const linkRoutes = useRef(new LinkRoutes());
+  /** Links move with some weight (canvas/link-motion), unless the system asks for less motion. */
+  const linkSprings = useRef<Springs | null>(null);
+  if (!linkSprings.current) {
+    const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    linkSprings.current = new Springs(still);
+    linkRoutes.current.still = still;
+  }
+  /** Operations applied to the document so far: routes are kept until it moves. */
+  const docChanges = useRef(0);
   const linkShape = useRef<Konva.Shape | null>(null);
   /** The item under the pointer's drag: in `dragOrigins` only once the selection has caught up. */
   const draggingItem = useRef<ItemId | null>(null);
@@ -522,6 +578,10 @@ export function CanvasSurface({
           broken: d.from.broken || d.to.broken,
           from: d.segment.from,
           to: d.segment.to,
+          /** Where the line's middle, and its label, are drawn: halfway along its route. */
+          mid: polylineMiddle(d.path).at,
+          /** A fifth of the way along, near its start. */
+          early: pointAlong(d.path, 0.2),
         })),
       linkUi: () => linkUi.current,
     };
@@ -735,6 +795,46 @@ export function CanvasSurface({
       ? { id: signedInAs.id, displayName: signedInAs.displayName ?? '' }
       : undefined,
   });
+  /** Apps, live: an iframe over the card while one is open (canvas/apps). */
+  const appViews = useAppViews({
+    doc,
+    camera,
+    size,
+    boardId: readOnly ? undefined : boardId,
+    selection,
+    notify: (message) => setInterchangeNotice(message),
+    settled: () => syncRef.current?.settled() ?? Promise.resolve(),
+    realtime: () => realtimeRef.current,
+    // A run's results are the app's, not a gesture of this person's: applied
+    // and saved, never on the undo stack.
+    commit: (...bodies) => {
+      if (readOnly) return;
+      let changed = false;
+      for (const body of bodies) if (doc.apply(body)) changed = true;
+      if (changed) redraw();
+    },
+    edit: commit,
+    runs: presence.runs,
+    nameOf: (actorId) => presence.actors.get(actorId)?.displayName ?? 'someone',
+  });
+  const appViewsRef = useRef(appViews);
+  appViewsRef.current = appViews;
+  /** An app under the hood: its source, inputs and outputs (canvas/app-inspector). */
+  const appInspector = useAppInspector({
+    doc,
+    camera,
+    size,
+    boardId,
+    readOnly,
+    select: (ids) => setSelection(ids),
+    notify: (message) => setInterchangeNotice(message),
+    settled: () => syncRef.current?.settled() ?? Promise.resolve(),
+    commit,
+    noSandbox: appViews.noSandbox,
+    run: (id) => appViewsRef.current.requestRun(id),
+  });
+  const appInspectorRef = useRef(appInspector);
+  appInspectorRef.current = appInspector;
   /** Where the pointer last was over the board, for a paste to land under it (spec). */
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
   /** Where a paste from the menu goes, only while that paste is being handled. */
@@ -786,7 +886,17 @@ export function CanvasSurface({
       doc,
       onStatus: setSync,
       onRemoteChange: redraw,
-      ...(opLog ? { onPosted: (batch, outcome) => opLog.posted(batch, outcome) } : {}),
+      onPosted: (batch, outcome) => {
+        opLog?.posted(batch, outcome);
+        // A run refused (canvas/apps: its inputs moved, or its run lapsed): say
+        // so, and take the board as the server has it, without that output.
+        if (!outcome.ok && batch.some((b) => b.type === 'app.output')) {
+          useUiStore
+            .getState()
+            .setInterchangeNotice(`The app's run did not count: ${outcome.message}`);
+          void loadSnapshotInto(doc, boardId).then(redraw);
+        }
+      },
     });
     // Persistence hears every change; the object layouts hear which ones were
     // ours, so that exactly one client writes an object's new height.
@@ -800,8 +910,12 @@ export function CanvasSurface({
         const node = stageRef.current?.findOne(`#${body.itemId}`);
         if (node) easeFrom.current.set(body.itemId, node.position());
       }
+      docChanges.current++;
       sync.applied(body, origin);
       objects.noteApplied(body, origin);
+      appViewsRef.current.noteApplied(body, origin);
+      appInspectorRef.current.noteApplied();
+      if (linkPopoverRef.current) setLinkPopoverTick((n) => n + 1);
       opLog?.record(body, origin);
     });
     syncRef.current = sync;
@@ -836,9 +950,16 @@ export function CanvasSurface({
       resync: () =>
         loadSnapshotInto(doc, boardId).then(() => gestureRecovery.current.afterResync()),
       onPresence: setPresence,
-      onState: setConnection,
+      // The queue learns who it is the moment the handshake lands, so its posts
+      // say which socket made them: the server skips echoing them back, and an
+      // app's run commits only from the socket holding it (canvas/apps).
+      onState: (state) => {
+        sync.setActorId(realtime.actorId);
+        setConnection(state);
+      },
       onRemoteChange: redraw,
       onLockRefused: (itemIds) => gestureRecovery.current.snapBack(itemIds),
+      onRun: (event) => appViewsRef.current.onRun(event),
       onViewers: setLinkViewers,
       onRenamed: () => void queryClient.invalidateQueries({ queryKey: ['boards'] }),
       onDeleted: (by) => {
@@ -850,10 +971,6 @@ export function CanvasSurface({
     realtimeRef.current = realtime;
     realtime.connect();
 
-    // The queue learns who it is once the handshake lands, so its posts can say
-    // which socket made them and the server can skip echoing them back.
-    const identify = setInterval(() => sync.setActorId(realtime.actorId), 500);
-
     // The bounded loss window: an edit applied and the tab killed before the
     // flush timer fires. `keepalive` lets the request outlive the page.
     const onHidden = () => {
@@ -863,7 +980,6 @@ export function CanvasSurface({
 
     return () => {
       globalThis.document.removeEventListener('visibilitychange', onHidden);
-      clearInterval(identify);
       doc.onApplied(undefined);
       reportElementsRef.current = null;
       realtime.close();
@@ -1147,7 +1263,7 @@ export function CanvasSurface({
       const point = { minX: world.x, minY: world.y, maxX: world.x, maxY: world.y };
       if (doc.index.search(point).length > 0) return;
       // Nor a link: two quick clicks on one are a selection and a retype.
-      if (linkNear(drawnLinks.current, world, 8 / stage.scaleX())) return;
+      if (linkInReach(drawnLinks.current, world, LINK_REACH_PX / stage.scaleX(), 0)) return;
       startNewNote.current(world);
     };
     container.addEventListener('dblclick', onDblClick);
@@ -1160,9 +1276,13 @@ export function CanvasSurface({
     if (!container) return;
     const onMove = (event: PointerEvent) => {
       lastPointer.current = pointerIn(container, event);
+      // Links answer the pointer near them, not only on their line (hoverLinkAt).
+      const { camera: c, size: z } = view.current;
+      if (event.buttons === 0) hoverLinkRef.current(screenToWorld(c, z, lastPointer.current));
     };
     const onLeave = () => {
       lastPointer.current = null;
+      hoverLinkRef.current(null);
     };
     container.addEventListener('pointermove', onMove);
     container.addEventListener('pointerleave', onLeave);
@@ -1448,6 +1568,32 @@ export function CanvasSurface({
     fitBounds(target);
   }, [doc, fitBounds]);
 
+  /**
+   * Tidy (canvas/tidy): the server plans, from the board as it has it, so
+   * local edits are flushed first; the moves land as one commit, one undo.
+   */
+  const tidy = useCallback(async () => {
+    if (readOnly || !boardId) return;
+    await syncRef.current?.settled();
+    const selected = selectionRef.current;
+    const plan = await tidyPlan(boardId, selected.size > 1 ? [...selected] : []);
+    if (plan.moves.length > 0) {
+      commit(
+        ...plan.moves.map((m) => ({
+          type: 'item.transform' as const,
+          itemId: asItemId(m.itemId),
+          transform: m.transform,
+        })),
+      );
+    }
+    const { before: b, after: a } = plan;
+    setInterchangeNotice(
+      plan.moves.length === 0
+        ? 'Already tidy: nothing needed to move.'
+        : `Tidied ${plan.moves.length} items: overlaps ${b.overlaps} → ${a.overlaps}, links through items ${b.throughItems} → ${a.throughItems}, crossings ${b.crossings} → ${a.crossings}${plan.docked.length ? `, ${plan.docked.length} notes docked` : ''}. Undo puts them back.`,
+    );
+  }, [boardId, commit, readOnly, setInterchangeNotice]);
+
   /** Fit one search target the way framing fits a selection (canvas/quick-search). */
   const fitTarget = useCallback(
     (target: SearchTarget) => {
@@ -1600,6 +1746,11 @@ export function CanvasSurface({
       if (!mod && event.key.toLowerCase() === 'f') {
         event.preventDefault();
         frameView();
+        return;
+      }
+      if (!mod && !event.altKey && event.shiftKey && event.key.toLowerCase() === 't' && !readOnly) {
+        event.preventDefault();
+        void tidy();
         return;
       }
       if (!mod && !event.altKey && event.key.toLowerCase() === 'p') {
@@ -1814,6 +1965,7 @@ export function CanvasSurface({
     history,
     readOnly,
     selectAll,
+    tidy,
     selection,
     setCropItemId,
     setSelection,
@@ -1833,7 +1985,13 @@ export function CanvasSurface({
     // A notice about the last copy or drag is replaced by the next gesture, as
     // UX_PRINCIPLES says — it never outlives what it was about.
     if (e.evt.button === 0) setInterchangeNotice(null);
-    const hitEmpty = e.target === e.target.getStage();
+    // A group's title is open board for a drag (a marquee), and a click on it
+    // fits the group (canvas/group-labels).
+    const label =
+      e.target.name() === 'group-label-knockout'
+        ? (e.target.id().slice(GROUP_KNOCKOUT.length) as GroupId)
+        : undefined;
+    const hitEmpty = e.target === e.target.getStage() || label !== undefined;
     const wantsPan = tool === 'pan' || spaceHeld.current || e.evt.button === 1;
     if (hitEmpty) setSelectedLink(null);
     if (!hitEmpty && !wantsPan) return; // the node's own drag handles it
@@ -1848,7 +2006,7 @@ export function CanvasSurface({
       return;
     }
     const origin = screenToWorld(camera, size, pointerIn(container, e.evt));
-    gesture.current = { kind: 'marquee', origin };
+    gesture.current = { kind: 'marquee', origin, label };
     setMarquee({ minX: origin.x, minY: origin.y, maxX: origin.x, maxY: origin.y });
   };
 
@@ -1897,6 +2055,16 @@ export function CanvasSurface({
       setMarquee(null);
       if (!area) return;
       const dragged = area.maxX - area.minX > 1 || area.maxY - area.minY > 1;
+      // A click on a group's title, give or take a hand's tremor on screen.
+      const zoom = view.current.camera.zoom;
+      if (g.label && Math.max(area.maxX - area.minX, area.maxY - area.minY) * zoom < 4) {
+        const bounds = doc.groupBounds(g.label);
+        if (bounds) setCamera(fitRect(view.current.size, bounds));
+        return;
+      }
+      // A click, not a drag, near a link is a click on it (LINK_REACH_PX).
+      const near = dragged ? undefined : pickLinkRef.current.linkAt({ x: area.minX, y: area.minY });
+      if (near) return pickLinkRef.current.pickLink(near);
       selectRef.current(dragged ? marqueeSelect(doc, area) : [], selectionMode(event));
     };
 
@@ -2035,13 +2203,25 @@ export function CanvasSurface({
             from = { itemId: item.id, element: named.name };
           }
         }
-        commit(...naming, {
-          type: 'link.add',
-          linkId,
-          from,
-          to: target,
-          linkType: defaultLinkType(item.content),
-        });
+        const onto = doc.item(target.itemId);
+        const data = current && onto ? dataLinkFor(current, onto) : undefined;
+        if (data)
+          // A data link joins whole items: it grants an app one item (canvas/links).
+          commit({
+            type: 'link.add',
+            linkId,
+            from: { itemId: item.id },
+            to: { itemId: target.itemId },
+            ...data,
+          });
+        else
+          commit(...naming, {
+            type: 'link.add',
+            linkId,
+            from,
+            to: target,
+            linkType: defaultLinkType(item.content),
+          });
         setSelection([]);
         setSelectedLink(linkId);
       }
@@ -2058,7 +2238,9 @@ export function CanvasSurface({
     if (!at) return;
     // The selected link's label first: a click on it cycles the type (spec).
     const selected = drawnLinks.current.find((d) => d.link.id === selectedLink);
-    const label = selected ? labelBox(selected, camera.zoom) : undefined;
+    const label = selected
+      ? labelBox(selected, camera.zoom, undefined, labelSpots.current.get(selected.link.id))
+      : undefined;
     const onLabel =
       label !== undefined &&
       at.x >= label.minX &&
@@ -2066,15 +2248,48 @@ export function CanvasSurface({
       at.y >= label.minY &&
       at.y <= label.maxY;
     if (selected && onLabel && !readOnly) {
-      commit({
-        type: 'link.set',
-        linkId: selected.link.id,
-        linkType: nextLinkType(selected.link.linkType),
-      });
+      const l = selected.link;
+      // A data link's label opens what it carries; a semantic one cycles its type.
+      if (l.linkType === 'feeds' || l.linkType === 'updates') setLinkPopover(l.id);
+      else commit({ type: 'link.set', linkId: l.id, linkType: nextLinkType(l.linkType) });
       return;
     }
-    const near = linkNear(drawnLinks.current, at, 8 / camera.zoom);
-    if (!near) return;
+    const near = linkAt(at);
+    if (near) pickLink(near);
+  };
+
+  /**
+   * The link under the pointer, asked on every move over the board: within
+   * LINK_REACH_PX over empty board, only on its line over an item (the item
+   * keeps the pointer there); the one already lit keeps it against a slightly
+   * closer neighbour (linkInReach). Its label slides to the pointer, unless
+   * the link is selected (labelSpots).
+   */
+  const linkAt = (at: Vec2) => {
+    const zoom = view.current.camera.zoom;
+    const point = { minX: at.x, minY: at.y, maxX: at.x, maxY: at.y };
+    const reach = (doc.index.search(point).length > 0 ? 8 : LINK_REACH_PX) / zoom;
+    return linkInReach(drawnLinks.current, at, reach, LINK_STICK_PX / zoom, linkUi.current.hovered);
+  };
+  const hoverLinkAt = (at: Vec2 | null) => {
+    const near = at ? linkAt(at) : undefined;
+    if (at && near && near.count === 1 && near.link.id !== linkUi.current.selected) {
+      labelSpots.current.set(near.link.id, fractionNear(near.path, at));
+      linkShape.current?.getLayer()?.batchDraw();
+    }
+    // Only a selected link's label stays where the pointer left it.
+    if (!near)
+      for (const id of labelSpots.current.keys())
+        if (id !== linkUi.current.selected) labelSpots.current.delete(id);
+    // On a grouped line this is its first link, which brings the group into focus and fans it out.
+    const id = near?.link.id ?? null;
+    if (id !== linkUi.current.hovered) setHoveredLink(id);
+  };
+  const hoverLinkRef = useRef(hoverLinkAt);
+  hoverLinkRef.current = hoverLinkAt;
+
+  /** Select what a click on a link means: the link, or for a grouped line its source. */
+  const pickLink = (near: DrawnLink) => {
     if (near.count > 1) {
       // A grouped line is one target: selecting its source fans it out.
       setSelectedLink(null);
@@ -2084,6 +2299,8 @@ export function CanvasSurface({
     setSelection([]);
     setSelectedLink(near.link.id);
   };
+  const pickLinkRef = useRef({ linkAt, pickLink });
+  pickLinkRef.current = { linkAt, pickLink };
 
   /**
    * A link started from the menu rather than by Alt-drag (canvas/links): drawn
@@ -2425,13 +2642,6 @@ export function CanvasSurface({
     return live.size > 0 ? itemMenu(h, live, t.under) : emptyMenu(h);
   };
 
-  const onLinkHover = () => {
-    const at = stageRef.current?.getRelativePointerPosition();
-    const near = at ? linkNear(drawnLinks.current, at, 8 / camera.zoom) : undefined;
-    // On a grouped line this is its first link, which brings the group into focus and fans it out.
-    setHoveredLink(near?.link.id ?? null);
-  };
-
   /** Where an item is right now: the dragged node's place while it moves, so lines follow. */
   const liveTransform = (item: CanvasItem): Transform => {
     if (!dragOrigins.current.has(item.id) && draggingItem.current !== item.id)
@@ -2451,11 +2661,50 @@ export function CanvasSurface({
     const c = (ctx as unknown as { _context: CanvasRenderingContext2D })._context;
     const zoom = camera.zoom;
     const list: DrawnLink[] = [];
+    const now = performance.now();
+    const isLive = (id: ItemId) => dragOrigins.current.has(id) || draggingItem.current === id;
+    // Hovering an app lights its whole chain; anything else, its own links (canvas/links).
+    const hovered = hoveredItem.current ? doc.item(hoveredItem.current) : undefined;
+    const chain =
+      hovered?.content.kind === 'app'
+        ? chainOf(doc.links(), hovered.id, (id) => doc.item(id)?.content.kind === 'app')
+        : undefined;
     // Links between the same two items are one line until either end is in
     // focus; then they fan out and the rest recede (canvas/links).
     const focus = {
-      items: new Set<ItemId>([...selection, ...(hoveredItem.current ? [hoveredItem.current] : [])]),
-      links: new Set<LinkId>([hoveredLink, selectedLink].filter((l): l is LinkId => l !== null)),
+      items: new Set<ItemId>([...selection, ...(hovered && !chain ? [hovered.id] : [])]),
+      links: new Set<LinkId>([
+        ...[hoveredLink, selectedLink].filter((l): l is LinkId => l !== null),
+        ...(chain?.links ?? []),
+      ]),
+    };
+    // Every item is something to route around, where the document has it.
+    const whole = (item: CanvasItem) =>
+      anchorBox(item, objects.view(item), null, item.transform).box;
+    type Pending = Omit<DrawnLink, 'path' | 'segment'> & { id: string; live: boolean };
+    const pending: Pending[] = [];
+    const requests: RouteRequest[] = [];
+    const add = (
+      id: string,
+      a: CanvasItem,
+      b: CanvasItem,
+      fromEl: string | null | undefined,
+      toEl: string | null | undefined,
+      rest: Omit<Pending, 'id' | 'live' | 'from' | 'to'>,
+    ) => {
+      const live = isLive(a.id) || isLive(b.id);
+      const from = anchorBox(a, objects.view(a), fromEl, liveTransform(a));
+      const to = anchorBox(b, objects.view(b), toEl, liveTransform(b));
+      pending.push({ ...rest, id, live, from, to });
+      if (!live)
+        requests.push({
+          id,
+          fromItem: a.id,
+          toItem: b.id,
+          from: from.box,
+          to: to.box,
+          own: [whole(a), whole(b)],
+        });
     };
     for (const g of groupLinks(doc.links())) {
       const a = doc.item(g.from);
@@ -2466,39 +2715,87 @@ export function CanvasSurface({
       if (how.strength === 'hidden') continue;
       const faded = how.strength === 'faded';
       if (!how.fanned) {
-        const from = anchorBox(a, objects.view(a), null, liveTransform(a));
-        const to = anchorBox(b, objects.view(b), null, liveTransform(b));
-        const segment = segmentBetween(from.box, to.box, zoom);
-        list.push({
+        add(`${g.from}>${g.to}`, a, b, null, null, {
           link: first,
-          segment,
-          from,
-          to,
           count: g.links.length,
           faded,
           labelled: false,
         });
         continue;
       }
-      for (const link of g.links) {
-        const from = anchorBox(a, objects.view(a), link.from.element, liveTransform(a));
-        const to = anchorBox(b, objects.view(b), link.to.element, liveTransform(b));
-        const segment = segmentBetween(from.box, to.box, zoom);
-        list.push({ link, segment, from, to, count: 1, faded, labelled: how.labelled });
-      }
+      for (const link of g.links)
+        add(link.id, a, b, link.from.element, link.to.element, {
+          link,
+          count: 1,
+          faded,
+          labelled: how.labelled,
+        });
+    }
+    // Only items near a link can bend it: those within its search window
+    // (canvas-core's WINDOW, 6 cells), found through the spatial index.
+    // ponytail: an item resized by its view alone (no operation) reroutes
+    // nothing until the next change; count view changes too if that shows.
+    const gather = () => {
+      const near = new Set<ItemId>();
+      const m = 6 * ROUTE_CELL;
+      for (const r of requests)
+        for (const id of doc.index.search({
+          minX: Math.min(r.from.minX, r.to.minX) - m,
+          minY: Math.min(r.from.minY, r.to.minY) - m,
+          maxX: Math.max(r.from.maxX, r.to.maxX) + m,
+          maxY: Math.max(r.from.maxY, r.to.maxY) + m,
+        }))
+          near.add(id);
+      return [...near].flatMap((id) => {
+        const item = doc.item(id);
+        return item ? [whole(item)] : [];
+      });
+    };
+    const springs = linkSprings.current as Springs;
+    springs.frame(now);
+    linkRoutes.current.update(requests, gather, now, docChanges.current);
+    for (const { id, live, ...d } of pending) {
+      const routed = live ? undefined : linkRoutes.current.path(id, zoom, now);
+      // A dragged item's links hang and swing like cables; the drop eases from
+      // the shape they had (LinkRoutes.hold).
+      const path =
+        routed ?? dragPath(d.from.box, d.to.box, zoom, (cubic) => cable(springs, id, cubic));
+      if (!routed) linkRoutes.current.hold(id, path);
+      list.push({
+        ...d,
+        path,
+        segment: { from: path[0] as Vec2, to: path[path.length - 1] as Vec2 },
+      });
     }
     drawnLinks.current = list;
-    const arrow = (seg: { from: { x: number; y: number }; to: { x: number; y: number } }) => {
-      const angle = Math.atan2(seg.to.y - seg.from.y, seg.to.x - seg.from.x);
-      const head = 7 / zoom;
-      c.beginPath();
-      c.moveTo(seg.from.x, seg.from.y);
-      c.lineTo(seg.to.x, seg.to.y);
+    // A cable: the line over a ground-coloured casing, so crossing links stay
+    // apart, and an arrowhead sized to the line.
+    const arrow = (path: readonly { x: number; y: number }[], cased = false) => {
+      const tip = path[path.length - 1];
+      const back = path[path.length - 2];
+      if (!tip || !back) return;
+      const angle = Math.atan2(tip.y - back.y, tip.x - back.x);
+      const width = c.lineWidth;
+      const head = 4 / zoom + 2.4 * width;
+      const trace = () => {
+        c.beginPath();
+        for (const [i, p] of path.entries()) i === 0 ? c.moveTo(p.x, p.y) : c.lineTo(p.x, p.y);
+      };
+      if (cased) {
+        const colour = c.strokeStyle;
+        c.strokeStyle = theme.ground;
+        c.lineWidth = width + 2 / zoom;
+        trace();
+        c.stroke();
+        c.strokeStyle = colour;
+        c.lineWidth = width;
+      }
+      trace();
       c.stroke();
       c.beginPath();
-      c.moveTo(seg.to.x, seg.to.y);
-      c.lineTo(seg.to.x - head * Math.cos(angle - 0.45), seg.to.y - head * Math.sin(angle - 0.45));
-      c.lineTo(seg.to.x - head * Math.cos(angle + 0.45), seg.to.y - head * Math.sin(angle + 0.45));
+      c.moveTo(tip.x, tip.y);
+      c.lineTo(tip.x - head * Math.cos(angle - 0.45), tip.y - head * Math.sin(angle - 0.45));
+      c.lineTo(tip.x - head * Math.cos(angle + 0.45), tip.y - head * Math.sin(angle + 0.45));
       c.closePath();
       c.fill();
     };
@@ -2512,7 +2809,7 @@ export function CanvasSurface({
       );
     };
     c.save();
-    c.font = `${11 / zoom}px ui-sans-serif, system-ui, sans-serif`;
+    c.font = `500 ${11 / zoom}px ui-sans-serif, system-ui, sans-serif`;
     c.textAlign = 'center';
     c.textBaseline = 'bottom';
     c.lineJoin = 'round';
@@ -2523,36 +2820,111 @@ export function CanvasSurface({
       c.strokeText(text, x, y);
       c.fillText(text, x, y);
     };
-    for (const d of list) {
+    // A tag on a cable: a ground pill edged in the link's colour, ink text.
+    const pill = (text: string, r: Rect, colour: string) => {
+      const h = r.maxY - r.minY;
+      c.fillStyle = theme.ground;
+      c.strokeStyle = colour;
+      c.lineWidth = 1.25 / zoom;
+      c.beginPath();
+      c.roundRect(r.minX, r.minY, r.maxX - r.minX, h, h / 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = theme.ink;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(text, (r.minX + r.maxX) / 2, (r.minY + r.maxY) / 2);
+      c.textBaseline = 'bottom';
+    };
+    // An app's chain: its items marked, so the path reads end to end.
+    if (chain) {
+      c.strokeStyle = theme.accent;
+      c.lineWidth = 1 / zoom;
+      c.setLineDash([3 / zoom, 3 / zoom]);
+      for (const id of chain.items) {
+        const item = doc.item(id);
+        if (item && id !== hovered?.id) outline(whole(item));
+      }
+      c.setLineDash([]);
+    }
+    // Faded links first, so what is in focus draws over them. Each link draws
+    // in its source item's colour (canvas/links); focus thickens, never recolours.
+    const colours = sourceColours(doc.links(), theme.series);
+    // Cables thicken a little as you zoom in, up to 1.6× at 160%.
+    const girth = Math.min(1.6, Math.max(1, zoom)) / zoom;
+    const tags: Rect[] = [];
+    const labels: { text: string; box: Rect; colour: string; alpha: number }[] = [];
+    for (const d of [...list].sort((p, q) => Number(q.faded) - Number(p.faded))) {
       const hot = d.count === 1 && (d.link.id === hoveredLink || d.link.id === selectedLink);
       const broken = d.count === 1 && (d.from.broken || d.to.broken);
-      const colour = hot
-        ? theme.accent
-        : broken
-          ? theme.frame
-          : d.faded
-            ? theme.linkFaded
-            : theme.label;
+      const inFocus = d.count === 1 && focus.links.has(d.link.id);
+      const colour = broken ? theme.frame : (colours.get(d.link.from.itemId) ?? theme.label);
+      // Thickness and fade ease to where focus puts them (canvas/link-motion).
+      const key = `${d.link.id}|${d.count}`;
+      const alpha = springs.get(`alpha:${key}`, d.faded ? 0.3 : 1);
+      const width = springs.get(
+        `width:${key}`,
+        d.link.id === selectedLink && d.count === 1 ? 4.5 : hot ? 4 : inFocus ? 3.5 : 2.5,
+      );
+      c.globalAlpha = alpha;
       c.strokeStyle = colour;
       c.fillStyle = colour;
-      c.lineWidth = (d.link.id === selectedLink && d.count === 1 ? 2.5 : 1.5) / zoom;
+      c.lineWidth = width * girth;
       c.setLineDash(broken ? [5 / zoom, 4 / zoom] : []);
-      arrow(d.segment);
+      arrow(d.path, alpha > 0.6);
       c.setLineDash([]);
-      const m = midpoint(d.segment);
+      c.globalAlpha = 1;
       if (d.count > 1) {
-        // Where the type label would be: how many links this line stands for.
-        halo(`×${d.count}`, m.x, m.y - 3 / zoom, colour);
+        // Where the label would be: how many links this line stands for.
+        const text = `×${d.count}`;
+        labels.push({ text, box: labelBox(d, zoom, text), colour, alpha });
         continue;
       }
       if (hot) {
+        c.strokeStyle = colour;
         c.lineWidth = 1.5 / zoom;
         outline(d.from.box);
         outline(d.to.box);
       }
-      if (hot || d.labelled)
-        halo(broken ? `broken · ${d.link.linkType}` : d.link.linkType, m.x, m.y - 3 / zoom, colour);
+      // The label glides along the line to where the pointer brought it, and
+      // back to the middle; it fades in and out rather than popping.
+      const wanted = hot || d.labelled || inFocus;
+      const spot = springs.get(
+        `spot:${d.link.id}`,
+        (hot ? labelSpots.current.get(d.link.id) : undefined) ?? 0.5,
+        320,
+        34,
+      );
+      const shown = springs.get(`label:${d.link.id}`, wanted ? 1 : 0, 400, 40, 0);
+      if (shown > 0.02) {
+        const text = broken ? `broken · ${linkPhrase(d.link)}` : linkPhrase(d.link);
+        const box = labelBox(d, zoom, text, spot);
+        // A chain's labels give way to each other; the hovered link's never does.
+        if (hot || !tags.some((t) => rectsIntersect(t, box))) {
+          tags.push(box);
+          labels.push({ text, box, colour, alpha: shown });
+        }
+      }
+      if (!wanted && d.link.linkType === 'feeds' && !d.faded) {
+        // At rest a data link names the input it feeds, where it enters.
+        const tag = linkTag(d.link);
+        const box = tagAt(d.path, tag, zoom);
+        if (tag && box && !tags.some((t) => rectsIntersect(t, box.rect))) {
+          tags.push(box.rect);
+          labels.push({ text: tag, box: box.rect, colour, alpha: 1 });
+        }
+      }
     }
+    // Tags over every cable, so no line runs through one.
+    for (const l of labels) {
+      c.globalAlpha = l.alpha;
+      pill(l.text, l.box, l.colour);
+    }
+    c.globalAlpha = 1;
+    c.textAlign = 'center';
+    // Something is still on its way: draw again next frame.
+    if (springs.moving || linkRoutes.current.easing(now))
+      requestAnimationFrame(() => linkShape.current?.getLayer()?.batchDraw());
     // With links on focus only, each item says how many it has, so none looks unlinked.
     if (linksOnFocus) {
       c.textAlign = 'right';
@@ -2560,7 +2932,11 @@ export function CanvasSurface({
         const item = doc.item(id);
         if (!item) continue;
         const box = anchorBox(item, objects.view(item), null, liveTransform(item)).box;
-        halo(`${n} link${n === 1 ? '' : 's'}`, box.maxX, box.minY - 3 / zoom, theme.label);
+        const text = `${n} link${n === 1 ? '' : 's'}`;
+        // Far out the counts are clutter: one shows over an item at least
+        // twice its own width on screen.
+        if (box.maxX - box.minX < 2 * c.measureText(text).width) continue;
+        halo(text, box.maxX, box.minY - 3 / zoom, theme.label);
       }
       c.textAlign = 'center';
     }
@@ -2588,7 +2964,8 @@ export function CanvasSurface({
       c.fillStyle = theme.accent;
       c.lineWidth = 1.5 / zoom;
       c.setLineDash([6 / zoom, 4 / zoom]);
-      arrow(segmentBetween(from.box, end, zoom));
+      const seg = segmentBetween(from.box, end, zoom);
+      arrow([seg.from, seg.to]);
       c.setLineDash([]);
       outline(from.box);
       if (to) outline(to.box);
@@ -2609,7 +2986,9 @@ export function CanvasSurface({
   /** Double-click: an image's crop, an object's in-place editor. */
   const onItemDoubleClick = (item: CanvasItem) => {
     if (item.content.kind === 'image') enterCrop(item);
-    else if (!readOnly && tool === 'select') objectEditing.doubleClick(item);
+    else if (item.content.kind === 'app') {
+      if (tool === 'select') appInspector.inspect(item);
+    } else if (!readOnly && tool === 'select') objectEditing.doubleClick(item);
   };
 
   const onItemHover = (item: CanvasItem | null, e: Konva.KonvaEventObject<MouseEvent>) => {
@@ -2932,6 +3311,33 @@ export function CanvasSurface({
     return { dx: dx + result.dx, dy: dy + result.dy };
   };
 
+  /**
+   * A live app's view is DOM over the board, placed from the document, which a
+   * drag does not change until the drop: move each view with its node by a
+   * `translate` (React leaves that property alone), and clear it once the drop
+   * has re-placed the view (canvas/apps).
+   */
+  const appViewOf = (id: ItemId) =>
+    document.querySelector<HTMLElement>(`[data-testid="app-view"][data-item-id="${id}"]`);
+  const followApps = (moved: ReadonlyMap<ItemId, Transform>) => {
+    for (const [id, t] of moved) {
+      const view = appViewOf(id);
+      const was = doc.item(id)?.transform;
+      if (!view || !was) continue;
+      view.style.translate = `${(t.x - was.x) * camera.zoom}px ${(t.y - was.y) * camera.zoom}px`;
+    }
+  };
+  /** Undo `followApps` and `hideApps` after React has drawn the views where they now are. */
+  const settleApps = (ids: Iterable<ItemId>) => {
+    const views = [...ids].flatMap((id) => appViewOf(id) ?? []);
+    requestAnimationFrame(() => {
+      for (const v of views) {
+        v.style.translate = '';
+        v.style.visibility = '';
+      }
+    });
+  };
+
   /** Siblings follow imperatively — no React render per pointermove. */
   const onDragMove = (item: CanvasItem, e: Konva.KonvaEventObject<DragEvent>) => {
     const slide = cropGesture.current;
@@ -2971,6 +3377,7 @@ export function CanvasSurface({
       markAt(item.id, e.target.x(), e.target.y());
       moveGroupDrag(e.target.x() - item.transform.x, e.target.y() - item.transform.y);
       previewNow(moved);
+      followApps(moved);
       previewFrames(moved);
       return;
     }
@@ -2988,6 +3395,7 @@ export function CanvasSurface({
       at(id, start.x + dx, start.y + dy);
     }
     previewNow(moved);
+    followApps(moved);
     previewFrames(moved);
   };
 
@@ -3019,6 +3427,7 @@ export function CanvasSurface({
     // A drag without recorded origins moved only the pressed item.
     const ids = dragOrigins.current.size > 0 ? [...dragOrigins.current.keys()] : [item.id];
     dragOrigins.current.clear();
+    settleApps(ids);
     const positions = new Map<ItemId, Transform>();
     for (const id of ids) {
       const node = stageRef.current?.findOne(`#${id}`);
@@ -3079,6 +3488,11 @@ export function CanvasSurface({
   const transformAnchor = useRef('');
   const onTransformStart = () => {
     setGesturing(true);
+    // A view cannot stretch with its node: hide it, and let its card be drawn.
+    for (const node of transformerRef.current?.nodes() ?? []) {
+      const view = appViewOf(node.id() as ItemId);
+      if (view) view.style.visibility = 'hidden';
+    }
     const anchor = transformerRef.current?.getActiveAnchor() ?? '';
     transformAnchor.current = anchor;
     snapStart([...selection]);
@@ -3212,6 +3626,7 @@ export function CanvasSurface({
   };
 
   const onTransformEnd = () => {
+    settleApps((transformerRef.current?.nodes() ?? []).map((n) => n.id() as ItemId));
     snap.current = null;
     if (cropGesture.current?.kind === 'edges') {
       endCrop();
@@ -3328,7 +3743,7 @@ export function CanvasSurface({
           </Layer>
 
           <Layer ref={itemsLayer}>
-            {nodes.map((item) => {
+            {openLast(nodes, selection, objects).map((item) => {
               const bitmap = gifs.canvasFor(item) ?? bitmaps.bitmapFor(item);
               const node = (
                 <ItemNode
@@ -3379,15 +3794,19 @@ export function CanvasSurface({
               sceneFunc={paintLinks}
               hitFunc={(ctx, shape) => {
                 ctx.beginPath();
-                for (const d of drawnLinks.current) {
-                  ctx.moveTo(d.segment.from.x, d.segment.from.y);
-                  ctx.lineTo(d.segment.to.x, d.segment.to.y);
-                }
+                for (const d of drawnLinks.current)
+                  for (const [i, p] of d.path.entries())
+                    i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y);
                 ctx.strokeShape(shape);
                 // The selected link's label is clickable too: it cycles the type.
                 const selected = drawnLinks.current.find((d) => d.link.id === selectedLink);
                 if (selected) {
-                  const r = labelBox(selected, camera.zoom);
+                  const r = labelBox(
+                    selected,
+                    camera.zoom,
+                    undefined,
+                    labelSpots.current.get(selected.link.id),
+                  );
                   ctx.beginPath();
                   ctx.rect(r.minX, r.minY, r.maxX - r.minX, r.maxY - r.minY);
                   ctx.fillShape(shape);
@@ -3399,8 +3818,6 @@ export function CanvasSurface({
               perfectDrawEnabled={false}
               onClick={onLinkClick}
               onTap={onLinkClick}
-              onMouseMove={onLinkHover}
-              onMouseLeave={() => setHoveredLink(null)}
             />
             {remoteMarks.map((mark) => (
               <KonvaRect
@@ -3479,9 +3896,9 @@ export function CanvasSurface({
           {/*
             Group labels over the items (canvas/group-labels): far out a label is
             larger than its group, and wayfinding is the one thing still legible
-            there, so nothing is drawn through it.
+            there, so nothing is drawn through it. A click on one fits its group.
           */}
-          <Layer listening={false}>
+          <Layer>
             {groupLabels.map((group) => (
               <Fragment key={group.groupId}>
                 <KonvaRect
@@ -3489,8 +3906,15 @@ export function CanvasSurface({
                   id={`${GROUP_KNOCKOUT}${group.groupId}`}
                   {...group.knockout}
                   fill={theme.ground}
-                  listening={false}
                   perfectDrawEnabled={false}
+                  onMouseEnter={(e) => {
+                    const c = e.target.getStage()?.container();
+                    if (c) c.style.cursor = 'pointer';
+                  }}
+                  onMouseLeave={(e) => {
+                    const c = e.target.getStage()?.container();
+                    if (c) c.style.cursor = '';
+                  }}
                 />
                 <KonvaText
                   name="group-label"
@@ -3542,6 +3966,29 @@ export function CanvasSurface({
 
         {/* In-place editors and the task hover, over the canvas while they last. */}
         {objectEditing.overlays}
+        {appViews.overlay}
+        {appInspector.overlay}
+        {(() => {
+          const d = drawnLinks.current.find((x) => x.link.id === linkPopover);
+          if (!d || linkPopover !== selectedLink || readOnly || !boardId) return null;
+          // Where its label is: the pointer may have brought it near an end.
+          const spot = labelSpots.current.get(d.link.id);
+          const m = spot === undefined ? polylineMiddle(d.path).at : pointAlong(d.path, spot);
+          return (
+            <LinkPopover
+              key={d.link.id}
+              link={d.link}
+              doc={doc}
+              boardId={boardId}
+              at={worldToScreen(camera, size, m)}
+              size={size}
+              revision={linkPopoverTick}
+              settled={() => syncRef.current?.settled() ?? Promise.resolve()}
+              commit={commit}
+              onClose={() => setLinkPopover(null)}
+            />
+          );
+        })()}
 
         <RemoteCursors presence={presence} camera={camera} size={size} theme={theme} />
         <AgentFocusLabels marks={focusMarks} presence={presence} camera={camera} size={size} />
@@ -3561,13 +4008,27 @@ export function CanvasSurface({
             linksOnFocus={linksOnFocus}
             onLinksOnFocus={setLinksOnFocus}
             onFrame={frameView}
+            onTidy={readOnly ? undefined : () => void tidy()}
             onChecklist={() =>
               objectEditing.newChecklist(
                 screenToWorld(camera, size, { x: size.width / 2, y: size.height / 3 }),
               )
             }
+            onMcpApp={boardId && appsOn ? () => setAddingMcp(true) : undefined}
           />
         )}
+        {addingMcp && boardId ? (
+          <AddMcpApp
+            boardId={boardId}
+            onClose={() => setAddingMcp(false)}
+            onCreate={(content) =>
+              objectEditing.newApp(
+                content,
+                screenToWorld(camera, size, { x: size.width / 2, y: size.height / 2 }),
+              )
+            }
+          />
+        ) : null}
         <SearchBar onClose={closeSearchOnResult} />
         <ShortcutLegend readOnly={readOnly} width={width} />
         {!readOnly && (
@@ -3884,6 +4345,86 @@ export function gridBackground(
   };
 }
 
+/** Selected folded cards last, so they open over whatever lies below them. */
+function openLast(
+  nodes: readonly CanvasItem[],
+  selection: ReadonlySet<ItemId>,
+  objects: ObjectLayouts,
+): readonly CanvasItem[] {
+  const opens = (item: CanvasItem) => {
+    if (!selection.has(item.id) || !isObject(item)) return false;
+    const view = objects.view(item);
+    return view !== undefined && isFolded(item, view.layout);
+  };
+  if (!nodes.some(opens)) return nodes;
+  return [...nodes.filter((i) => !opens(i)), ...nodes.filter(opens)];
+}
+
+/** A colour at zero alpha, so a fade into it does not pass through grey. */
+function clear(colour: string): string {
+  if (/^#[0-9a-f]{6}$/i.test(colour)) return `${colour}00`;
+  const fn = /^(\w+)\(([^/)]*)\)$/.exec(colour);
+  return fn ? `${fn[1]}(${fn[2]} / 0)` : 'transparent';
+}
+
+/** The fold hint's width on screen at 11 px, about. */
+const FOLD_HINT_PX = 115;
+
+/**
+ * The foot of a folded card: its text fades into the ground, with a quiet
+ * "Select to read all" so the fold reads as more to come, not cut off.
+ */
+function FoldMark({
+  form,
+  height,
+  width,
+  zoom,
+}: {
+  form: { x: number; y: number; rotation: number; offsetX: number; offsetY: number };
+  height: number;
+  width: number;
+  zoom: number;
+}) {
+  const theme = canvasTheme();
+  const fade = Math.min(160, height / 3);
+  const text = 11 / zoom;
+  const place = {
+    x: form.x,
+    y: form.y,
+    rotation: form.rotation,
+    offsetX: form.offsetX,
+    listening: false,
+    perfectDrawEnabled: false,
+  };
+  return (
+    <>
+      <KonvaRect
+        {...place}
+        offsetY={form.offsetY - (height - fade)}
+        width={width}
+        height={fade}
+        fillLinearGradientStartPoint={{ x: 0, y: 0 }}
+        fillLinearGradientEndPoint={{ x: 0, y: fade }}
+        fillLinearGradientColorStops={[0, clear(theme.ground), 1, theme.ground]}
+      />
+      {/* Far out the hint would wrap into a column: it shows only on a card
+          wide enough on screen to hold it on one line, with room to spare. */}
+      {width * zoom >= FOLD_HINT_PX + 24 && (
+        <KonvaText
+          {...place}
+          offsetY={form.offsetY - (height - text * 1.6)}
+          width={width}
+          align="center"
+          wrap="none"
+          text="Select to read all ▾"
+          fontSize={text}
+          fill={theme.label}
+        />
+      )}
+    </>
+  );
+}
+
 function ItemNode({
   item,
   lod,
@@ -3931,7 +4472,15 @@ function ItemNode({
   // offset keeps the stored half-height, so a different drawn height grows or
   // shrinks downward from the same top, rotation included. Until the author's
   // height lands, every client draws the height it derives itself.
-  const derived = view ? drawnHeight(item, view.layout) : undefined;
+  // A folded card (canvas/text-fit) shows its top part at rest and opens out
+  // to its whole height while selected, drawn over its neighbours.
+  const folded = view !== undefined && isFolded(item, view.layout);
+  const open = folded && selected;
+  const derived = view
+    ? open
+      ? fullHeight(item, view.layout)
+      : drawnHeight(item, view.layout)
+    : undefined;
   const form = derived === undefined ? attrs.form : { ...attrs.form, height: derived };
   const outlineAttrs =
     derived === undefined || !attrs.outline ? attrs.outline : { ...attrs.outline, height: derived };
@@ -3983,13 +4532,41 @@ function ItemNode({
     const mark = 6 / zoom;
     return (
       <>
+        {open ? (
+          // Opened over its neighbours: a ground behind it, or their text shows through.
+          <KonvaRect
+            {...form}
+            fill={theme.ground}
+            shadowColor={theme.itemEdge}
+            shadowOpacity={0.6}
+            shadowBlur={16 / zoom}
+            listening={false}
+            perfectDrawEnabled={false}
+          />
+        ) : null}
         {bitmap && IMAGE_LODS.has(lod) ? (
-          <KonvaImage {...shared} image={bitmap} />
+          <KonvaImage
+            {...shared}
+            image={bitmap}
+            {...(folded && !open && view && derived !== undefined
+              ? {
+                  crop: {
+                    x: 0,
+                    y: 0,
+                    width: bitmap.width,
+                    height: (bitmap.height * derived) / fullHeight(item, view.layout),
+                  },
+                }
+              : {})}
+          />
         ) : (
           // Not yet drawn, or too small to be worth drawing: still something to
           // select and drag, and nothing painted (objects have no background).
           <KonvaRect {...shared} fill="transparent" />
         )}
+        {folded && !open && derived !== undefined ? (
+          <FoldMark form={form} height={derived} width={item.transform.width} zoom={zoom} />
+        ) : null}
         {view?.stale ? (
           // The source no longer parses and this is its last good drawing: a
           // small dim mark in the corner, not an alarm.
@@ -4143,7 +4720,7 @@ function moveBy(
 }
 
 /**
- * A corner handle on a note or checklist scales its text with its box; a side
+ * A corner handle on a note, checklist or app scales its text with its box; a side
  * handle only changes its width, and the text reflows (canvas/text-scaling).
  * The text scale to send with the transform, or nothing.
  */
@@ -4152,7 +4729,8 @@ export function textScaleFor(
   next: Transform,
   anchor: string,
 ): { textScale: number } | Record<string, never> {
-  if (!item || (item.content.kind !== 'note' && item.content.kind !== 'checklist')) return {};
+  const kind = item?.content.kind;
+  if (!item || (kind !== 'note' && kind !== 'checklist' && kind !== 'app')) return {};
   if (!/^(top|bottom)-(left|right)$/.test(anchor)) return {};
   const factor = next.width / item.transform.width;
   if (!Number.isFinite(factor) || Math.abs(factor - 1) < 1e-6) return {};

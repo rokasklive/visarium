@@ -1,0 +1,15 @@
+openui 1
+units = 12
+devices = [
+  {name: "Core switch", kind: "Network", at: 12, size: 1},
+  {name: "Patch panel", kind: "Network", at: 11, size: 1},
+  {name: "web-01", kind: "Compute", at: 9, size: 2},
+  {name: "web-02", kind: "Compute", at: 7, size: 2},
+  {name: "nas-01", kind: "Storage", at: 4, size: 3},
+  {name: "UPS", kind: "Power", at: 1, size: 2}
+]
+root = App([Heading("Rack A1"), plan, Text(free, true)], {used: used, free: units - used}, free)
+boxes = @Each(devices, "d", Box(d.name, 0, units - (d.at + d.size - 1), 1, d.size, d.kind))
+plan = Plan(1, units, boxes, "U")
+used = @Sum(devices.size)
+free = used + " of " + units + " units used, " + (units - used) + " free"

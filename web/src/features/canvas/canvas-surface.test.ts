@@ -322,7 +322,8 @@ describe('the ground grid', () => {
     expect(grid(0.5)?.backgroundSize).toBe(`${GRID_PITCH * 0.5}px ${GRID_PITCH * 0.5}px`);
     // World (0, 0) at the viewport centre, minus half a 12px cell.
     expect(grid(0.5)?.backgroundPosition).toBe('594px 394px');
-    expect(grid(0.5, 37, 11)?.backgroundPosition).toBe('575.5px 388.5px');
+    // The stage sits on whole pixels (581.5, 394.5 round to 582, 395), and the grid with it.
+    expect(grid(0.5, 37, 11)?.backgroundPosition).toBe('576px 389px');
   });
 });
 

@@ -1,3 +1,6 @@
 packages:
   - web
   - packages/*
+# Its install script only reports the install to its makers.
+allowBuilds:
+  "@openuidev/lang-core": false

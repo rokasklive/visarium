@@ -5,9 +5,12 @@
 //
 //   node server/tests/agent_eval/run.mjs http://127.0.0.1:PORT [--model M] [--only id,id] [--label name]
 //
+// `--only app` is the tasks about apps, which need the web built and a Playwright browser.
+//
 // `just agent-eval` starts a throwaway single-user server and runs it.
 
 import { execFileSync, spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -113,6 +116,67 @@ async function changeSince(seeded) {
   await rest('POST', `/api/boards/${seeded.board.id}/operations`, {
     operations: [{ operationId: crypto.randomUUID(), baseRevision: 0, body: { type: 'task.set', itemId: c1, taskId: 't5', state: 'doing' } }],
   });
+}
+
+// --- apps: a board of its own, open in a browser that runs them ----------------------
+
+let browser;
+/** The task's board, set up by the tools, open in a client with Canvas apps on. */
+async function openApps(task) {
+  await rest('GET', '/api/session');
+  for (const b of await rest('GET', '/api/boards')) if (b.title === task.board) await rest('DELETE', `/api/boards/${b.id}`);
+  const board = await rest('POST', '/api/boards', { title: task.board });
+  for (const [tool, a] of task.setup) await mcp(tool, { board: task.board, ...a });
+  const { chromium } = createRequire(join(here, '..', '..', '..', 'web', 'package.json'))('@playwright/test');
+  browser ??= await chromium.launch();
+  const page = await browser.newPage();
+  await page.addInitScript(() => localStorage.setItem('visarium.labs.canvasApps', 'on'));
+  await page.goto(`${base}/boards/${board.id}`);
+  await page.waitForTimeout(3000);
+  return { board, page };
+}
+
+const same = (a, b) =>
+  typeof b === 'object' && b !== null
+    ? typeof a === 'object' && a !== null && Object.keys(a).length === Object.keys(b).length && Object.keys(b).every((k) => same(a[k], b[k]))
+    : typeof b === 'number'
+      ? typeof a === 'number' && Math.abs(a - b) < 0.006
+      : a === b;
+
+/** Each set of outputs is some app's, its last run in order; what is missing, after up to 10 s. */
+async function wanted(board, outputs) {
+  let missing = [];
+  for (let i = 0; i < 20; i++) {
+    const snap = await rest('GET', `/api/boards/${board.id}/snapshot`);
+    const apps = snap.items.filter((x) => x.output?.status === 'ok');
+    missing = outputs.filter((o) => !apps.some((x) => Object.entries(o).every(([k, v]) => same(x.output.outputs[k], v))));
+    if (!missing.length) return [];
+    await new Promise((f) => setTimeout(f, 500));
+  }
+  return missing.map((o) => `no app publishes ${JSON.stringify(o)}`);
+}
+
+async function checkApps(task, opened, m) {
+  const c = task.check;
+  const fails = await wanted(opened.board, c.outputs);
+  const snap = await rest('GET', `/api/boards/${opened.board.id}/snapshot`);
+  const sources = snap.items.filter((i) => i.content?.kind === 'app').map((i) => i.content.html);
+  if (!sources.some((s) => s.includes(c.source))) fails.push(`no app's source has ${c.source}`);
+  for (const [ref, state] of Object.entries(c.task_state ?? {})) {
+    const read = await mcp('item_read', { board: task.board, ref: ref.split('/')[0] });
+    if (!read.includes(`${ref} [${state}]`)) fails.push(`${ref} is not ${state}`);
+  }
+  // Two runs for each app it is to make: one to see what is wrong, one after the fix.
+  const runs = m.tools.app_run ?? 0;
+  if (runs > 2 * c.outputs.length) fails.push(`${runs} app_run calls`);
+  if (c.then && !fails.length) {
+    const item = snap.items.find((i) => i.ref === c.then.ref);
+    await rest('POST', `/api/boards/${opened.board.id}/operations`, {
+      operations: [{ operationId: crypto.randomUUID(), baseRevision: 0, body: { type: 'item.source', itemId: item.id, source: c.then.source } }],
+    });
+    fails.push(...(await wanted(opened.board, c.then.outputs)).map((f) => `after the edit: ${f}`));
+  }
+  return fails;
 }
 
 // --- checks -------------------------------------------------------------------
@@ -237,8 +301,9 @@ try {
 }
 
 const results = [];
-for (const task of eval_.tasks.filter((t) => !only || only.includes(t.id))) {
-  const seeded = await seed();
+for (const task of eval_.tasks.filter((t) => !only || only.includes(t.id) || (only.includes('app') && t.check.kind === 'app'))) {
+  const opened = task.check.kind === 'app' ? await openApps(task) : undefined;
+  const seeded = opened ? undefined : await seed();
   let prompt = task.prompt;
   if (task.extra === 'long-note') await longNote(seeded);
   if (task.extra === 'accepted-decision') await acceptedDecision(seeded);
@@ -261,12 +326,14 @@ for (const task of eval_.tasks.filter((t) => !only || only.includes(t.id))) {
     console.error(`\nClaude Code stopped: ${m.answer.trim()}. This run is incomplete; try again later.`);
     process.exit(2);
   }
-  const fails = await check(task, m.answer);
+  const fails = opened ? await checkApps(task, opened, m) : await check(task, m.answer);
+  await opened?.page.close();
   const row = { id: task.id, ok: fails.length === 0, fails, ...m };
   results.push(row);
   console.log(`${row.ok ? 'pass' : 'FAIL'} · ${m.calls} calls · ${m.toolErrors} tool errors · ${m.inputTokens} in / ${m.outputTokens} out${fails.length ? ` · ${fails.join('; ')}` : ''}`);
 }
 
+await browser?.close();
 const outDir = join(here, 'results');
 mkdirSync(outDir, { recursive: true });
 const file = join(outDir, `${label}-${new Date().toISOString().replaceAll(':', '-')}.json`);

@@ -98,3 +98,10 @@ export async function canvasBox(page: Page) {
   if (!box) throw new Error('no canvas');
   return box;
 }
+
+/** Answer the account's Labs switch: Canvas apps on or off for this page. */
+export async function canvasApps(page: Page, on = true): Promise<void> {
+  await page.route('**/api/accounts/me/labs', (route) =>
+    route.fulfill({ json: { canvasApps: on } }),
+  );
+}

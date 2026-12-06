@@ -1161,6 +1161,7 @@ pub fn account_routes() -> Router<AppState> {
         .route("/accounts", get(list_accounts))
         .route("/accounts/me", patch(edit_self))
         .route("/accounts/me/password", put(change_password))
+        .route("/accounts/me/labs", get(labs).patch(set_labs))
         .route("/accounts/{id}/role", put(set_role))
         .route(
             "/accounts/{id}/deactivation",
@@ -1267,6 +1268,45 @@ async fn edit_self(
             .await?
             .ok_or_else(|| gone(&me.id))?,
     ))
+}
+
+/// Labs experiments, kept on the account so every browser and agent sees the same.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Labs {
+    canvas_apps: bool,
+}
+
+pub async fn canvas_apps_on(db: &sqlx::SqlitePool, user: &str) -> bool {
+    sqlx::query_scalar("SELECT labs_canvas_apps FROM app_user WHERE id = ?")
+        .bind(user)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+async fn labs(
+    State(app): State<AppState>,
+    axum::Extension(me): axum::Extension<User>,
+) -> axum::Json<Labs> {
+    axum::Json(Labs {
+        canvas_apps: canvas_apps_on(&app.db, &me.id).await,
+    })
+}
+
+async fn set_labs(
+    State(app): State<AppState>,
+    axum::Extension(me): axum::Extension<User>,
+    Json(body): Json<Labs>,
+) -> ApiResult<axum::Json<Labs>> {
+    sqlx::query("UPDATE app_user SET labs_canvas_apps = ? WHERE id = ?")
+        .bind(body.canvas_apps)
+        .bind(&me.id)
+        .execute(&app.db)
+        .await?;
+    Ok(axum::Json(body))
 }
 
 #[derive(Deserialize)]

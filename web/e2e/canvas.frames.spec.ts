@@ -34,7 +34,7 @@ const note = (id: string, x: number, y: number, groupId?: string) => ({
 });
 
 /** A board that applies what it is sent, so a reload shows the result. */
-async function stubBoard(page: Page) {
+async function stubBoard(page: Page, label?: string) {
   const posted: Op[][] = [];
   const items = new Map(
     [note(A, -350, -100, GROUP), note(B, 350, -100, GROUP), note(LOOSE, 0, 150)].map((i) => [
@@ -42,7 +42,7 @@ async function stubBoard(page: Page) {
       i as Record<string, unknown>,
     ]),
   );
-  const group = { id: GROUP, memberIds: [A, B], frame: true };
+  const group = { id: GROUP, memberIds: [A, B], frame: true, ...(label ? { label } : {}) };
   await page.route(`**/api/boards/${BOARD}/snapshot`, (route) =>
     route.fulfill({
       json: { revision: posted.length, items: [...items.values()], groups: [group], links: [] },
@@ -233,4 +233,63 @@ test('the drag shows which frame it would join or leave', async ({ page }) => {
   await page.mouse.up();
   expect(await groupOf(page, B)).toBe(GROUP);
   expect(await frameBounds(page)).toEqual(before);
+});
+
+/** A Konva node's box in page pixels, or null while it is not drawn. */
+const boxOf = (page: Page, selector: string) =>
+  page.evaluate((s) => {
+    const w = window as unknown as {
+      Konva: {
+        stages: {
+          container(): HTMLElement;
+          findOne(
+            s: string,
+          ):
+            | { getClientRect(): { x: number; y: number; width: number; height: number } }
+            | undefined;
+        }[];
+      };
+    };
+    const stage = w.Konva.stages.find((st) => st.findOne(s));
+    const r = stage?.findOne(s)?.getClientRect();
+    if (!stage || !r) return null;
+    const c = stage.container().getBoundingClientRect();
+    return { x: c.x + r.x, y: c.y + r.y, width: r.width, height: r.height };
+  }, selector);
+
+test('a click on a group title fits the group; a drag from it fits nothing', async ({ page }) => {
+  await stubBoard(page, 'Checkout');
+  await openBoard(page);
+  const canvas = await page.locator('canvas').first().boundingBox();
+  if (!canvas) throw new Error('no canvas');
+
+  // Out far, and off to one side, so a fit has somewhere to go.
+  await page.mouse.move(canvas.x + canvas.width * 0.8, canvas.y + canvas.height * 0.8);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 240);
+  await page.keyboard.up('Control');
+  const span = async () => {
+    const [a, b] = [await boxOf(page, `#${A}`), await boxOf(page, `#${B}`)];
+    return a && b ? b.x + b.width - a.x : 0;
+  };
+  await expect.poll(span).toBeLessThan(canvas.width * 0.5);
+  const far = await span();
+
+  // A drag that starts on the title draws a marquee and leaves the camera be.
+  const title = await boxOf(page, `#gknock-${GROUP}`);
+  if (!title) throw new Error('no group title');
+  const t = { x: title.x + title.width / 2, y: title.y + title.height / 2 };
+  await page.mouse.move(t.x, t.y);
+  await page.mouse.down();
+  await page.mouse.move(t.x + 60, t.y + 60, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(await span()).toBe(far);
+
+  // A click on it fits the group: both members across most of the view.
+  await page.mouse.click(t.x, t.y);
+  await expect.poll(span).toBeGreaterThan(canvas.width * 0.6);
+  const [a, b] = [await boxOf(page, `#${A}`), await boxOf(page, `#${B}`)];
+  expect(a && a.x >= canvas.x).toBe(true);
+  expect(b && b.x + b.width <= canvas.x + canvas.width).toBe(true);
 });

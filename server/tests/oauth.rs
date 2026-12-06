@@ -138,6 +138,24 @@ impl Client {
         )
         .await
     }
+
+    /// Whether this token holds the *Manage boards* grant: every tool is
+    /// listed either way, but a board tool without it is refused.
+    async fn manages_boards(&mut self, token: &str) -> bool {
+        let auth = format!("Bearer {token}");
+        let r = self
+            .send(
+                "POST",
+                "/mcp",
+                Some("application/json"),
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "board_rename", "arguments": { "board": "No such board", "title": "x" } } })
+                .to_string(),
+                &[("authorization", &auth)],
+            )
+            .await;
+        !r.json().to_string().contains("Manage boards* grant")
+    }
 }
 
 async fn instance(public_url: Option<&str>) -> (visarium::AppState, PathBuf) {
@@ -538,10 +556,7 @@ async fn a_signed_in_client_is_an_agent_until_revoked() {
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let listed = app.mcp(&access).await;
     assert_eq!(listed.status, StatusCode::OK);
-    assert!(
-        listed.json().to_string().contains("board_create"),
-        "manage boards granted"
-    );
+    assert!(app.manages_boards(&access).await, "manage boards granted");
     let api = app
         .send(
             "GET",
@@ -623,14 +638,7 @@ async fn a_signed_in_client_is_an_agent_until_revoked() {
         t["access_token"].as_str().unwrap().to_string(),
         t["refresh_token"].as_str().unwrap().to_string(),
     );
-    assert!(
-        !app.mcp(&access)
-            .await
-            .json()
-            .to_string()
-            .contains("board_create"),
-        "no grant"
-    );
+    assert!(!app.manages_boards(&access).await, "no grant");
     let agent = browser.get("/api/agent-tokens").await.json()[0]["id"]
         .as_str()
         .unwrap()

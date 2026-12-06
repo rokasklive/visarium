@@ -60,7 +60,7 @@ test('chrome text does not select or open a context menu; fields still do', asyn
       el.dispatchEvent(event);
       return { select: getComputedStyle(el).userSelect, menuBlocked: event.defaultPrevented };
     }, selector);
-  expect(await probe('.wordmark')).toEqual({ select: 'none', menuBlocked: true });
+  expect(await probe('h1')).toEqual({ select: 'none', menuBlocked: true });
   expect(await probe('input[autocomplete="username"]')).toEqual({
     select: 'text',
     menuBlocked: false,
@@ -291,7 +291,11 @@ test('settings lists sign-in methods and sessions, and signs out the others', as
   await expect(page.getByText('Visarium Desktop on studio-mac')).toBeVisible();
   await page.getByRole('button', { name: 'Sign out everywhere else' }).click();
   await expect.poll(() => ended).toBe(true);
-  await expect(page.getByRole('button', { name: 'Make an invitation link' })).toBeVisible();
+  // Invitations live in Instance Settings now; Settings points an admin there.
+  await expect(page.getByRole('link', { name: 'Instance Settings' })).toHaveAttribute(
+    'href',
+    '/instance',
+  );
 });
 
 // --- sharing (7.4, 7.5) ----------------------------------------------------

@@ -1,0 +1,11 @@
+openui 1
+$appliances = null
+root = App([head, Share(cats.key, cats.value)], outputs, summary)
+wh = @Each($appliances.rows, "r", r.Watts * r["Hours"])
+total = @Sum(wh)
+peak = @Sum($appliances.rows.Watts)
+largest = @First(@Sort($appliances.rows, "Watts", "desc"))
+cats = @GroupSum($appliances.rows, "Category", wh)
+head = Row([Figure("Energy a day", @Round(total / 1000, 1), "kWh"), Figure("Peak draw", peak, "W")])
+outputs = {loadWh: @Round(total), peakW: peak, largest: {name: largest.Appliance, watts: @Sum([largest.Watts])}, byCategory: @Record(cats, "key", "value")}
+summary = @Fixed(total / 1000, 1) + " kWh a day; " + largest.Appliance + " draws most (" + @Fixed(@Sum([largest.Watts])) + " W)"
