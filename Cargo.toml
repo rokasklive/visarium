@@ -6,6 +6,13 @@ resolver = "3"
 lto = "thin"
 strip = true
 
+# No debug info in dev builds: on macOS it keeps every object file in
+# target/debug/deps, and Cargo never deletes the old ones (60 GB of them).
+# Panics still name file and line. To step through in a debugger:
+# CARGO_PROFILE_DEV_DEBUG=true cargo build
+[profile.dev]
+debug = false
+
 # Password hashing is deliberately slow; unoptimised, it is slow enough to
 # make every test that signs in take seconds.
 [profile.dev.package.argon2]
