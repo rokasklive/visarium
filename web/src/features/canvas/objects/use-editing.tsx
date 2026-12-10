@@ -48,7 +48,7 @@ import {
   toLayout,
   worldToLocal,
 } from './interact';
-import { type LocalRect, laidWidth } from './layout';
+import { checklistHtml, type LocalRect, laidWidth, liveObjectCss } from './layout';
 import { noteStatus, STATES, statusLabel, withStatus } from './status';
 import type { ObjectLayouts } from './store';
 
@@ -522,8 +522,12 @@ export function useObjectEditing(d: EditingDeps) {
         // In the card's gutter, left of the task boxes, clear of the resize handle.
         gripLeft={origin.left + 7 * d.camera.zoom * (item.transform.width / laidWidth(item))}
         add={{ left: origin.left + 4, top: y(item.transform.height) + 4 }}
-        width={item.transform.width * d.camera.zoom}
-        zoom={d.camera.zoom}
+        card={{
+          placement: placeAt(item, { x: 0, y: 0 }, item.transform.width),
+          html: checklistHtml(item.content.title, item.content.tasks),
+          css: liveObjectCss(),
+          height: item.transform.height / k,
+        }}
         onMove={(taskId, index) => d.commit({ type: 'task.move', itemId: id, taskId, index })}
         onAdd={() => openChecklist(item, { index: tasksOf(id).length })}
       />

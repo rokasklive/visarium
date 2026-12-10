@@ -144,6 +144,11 @@ function palette() {
   return read;
 }
 
+/** The object stylesheet in the current theme, for a live copy of an object laid over the canvas. */
+export function liveObjectCss(): string {
+  return objectCss(palette().object);
+}
+
 export async function layoutItem(item: CanvasItem, appState?: AppState): Promise<Layout> {
   const width = laidWidth(item);
   const c = item.content;

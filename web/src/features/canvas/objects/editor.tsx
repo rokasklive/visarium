@@ -437,42 +437,162 @@ export interface Row {
   readonly bottom: number;
 }
 
+/** The card as the canvas draws it, to stand in for the picture while a task is dragged. */
+export interface LiveCard {
+  readonly placement: Placement;
+  readonly html: string;
+  readonly css: string;
+  /** Its drawn height, in layout units: a folded card stays folded. */
+  readonly height: number;
+}
+
+/** How long rows take to make room, and a dropped task to settle. */
+const SLIDE_MS = 160;
+
+/** A row's place in the live card, in layout units. */
+interface Slot {
+  readonly top: number;
+  readonly height: number;
+}
+
+/**
+ * Where each row is drawn while one is dragged `dy` layout units from where it
+ * was: the dragged one follows the pointer, and every row it has passed slides
+ * one place towards where it came from. Pure, so the rule is a unit test.
+ */
+export function dragLayout(
+  slots: readonly Slot[],
+  from: number,
+  dy: number,
+): { index: number; offsets: number[] } {
+  const dragged = slots[from];
+  if (!dragged) return { index: from, offsets: slots.map(() => 0) };
+  const next = slots[from + 1] ?? slots[from - 1];
+  const gap = next
+    ? Math.abs(next.top - dragged.top) - (next.top > dragged.top ? dragged.height : next.height)
+    : 0;
+  const step = dragged.height + gap;
+  const centre = dragged.top + dragged.height / 2 + dy;
+  // Its index in the list without it: how many others' middles it is below.
+  const index = slots.filter((s, i) => i !== from && s.top + s.height / 2 < centre).length;
+  const offsets = slots.map((_, i) => {
+    if (i === from) return dy;
+    if (from < i && i <= index) return -step;
+    if (index <= i && i < from) return step;
+    return 0;
+  });
+  return { index, offsets };
+}
+
+/** Where a dragged row ends up when dropped at `index`: on top of the slot it takes. */
+function settledOffset(slots: readonly Slot[], from: number, index: number): number {
+  const a = slots[from];
+  const b = slots[index];
+  if (!a || !b) return 0;
+  return index > from ? b.top + b.height - a.height - a.top : b.top - a.top;
+}
+
 /**
  * What a selected checklist offers beside itself: a grip on each task to drag
  * it to another place, and an "Add task" button under the card. DOM over the
- * canvas, like the editors, so the drawn checklist stays a picture.
+ * canvas, like the editors, so the drawn checklist stays a picture. While a
+ * task is dragged, a live copy of the card covers the picture so its rows can
+ * move: the task follows the pointer and the others slide out of its way.
  */
 export function ChecklistHandles({
   rows,
   gripLeft,
   add,
-  width,
-  zoom,
+  card,
   onMove,
   onAdd,
 }: {
   rows: readonly Row[];
   gripLeft: number;
   add: { readonly left: number; readonly top: number };
-  /** The card's width on screen: the drop line spans it. */
-  width: number;
-  zoom: number;
+  card: LiveCard;
   onMove: (taskId: string, index: number) => void;
   onAdd: () => void;
 }) {
-  const [drag, setDrag] = useState<{ taskId: string; y: number } | null>(null);
-  /** Where the dragged task would land: its index in the list without it, and the line's y. */
-  const target = (taskId: string, y: number) => {
-    const others = rows.filter((r) => r.taskId !== taskId);
-    const index = others.filter((r) => (r.top + r.bottom) / 2 < y).length;
-    const line = index === 0 ? (others[0]?.top ?? 0) - 3 : (others[index - 1] as Row).bottom + 3;
-    return { index, line };
+  type Drag = {
+    readonly taskId: string;
+    readonly from: number;
+    readonly startY: number;
+    readonly dy: number;
+    /** The card as it was when the drag began: the copy must not reorder under the pointer. */
+    readonly html: string;
+    /** Dropped: the row is settling into `index`, and the copy goes once the canvas has caught up. */
+    readonly settling?: number;
   };
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const live = useRef<HTMLDivElement | null>(null);
+  const slots = useRef<Slot[]>([]);
+  const zoom = card.placement.zoom;
   const scale = Math.min(1.5, Math.max(0.6, zoom));
-  const at = drag ? target(drag.taskId, drag.y) : null;
+
+  // Measured once the copy is up, in layout units (offsetTop ignores the scale).
+  useLayoutEffect(() => {
+    const items = live.current?.querySelectorAll<HTMLElement>('li[data-task]');
+    if (!drag || !items) return;
+    if (slots.current.length !== items.length)
+      slots.current = [...items].map((li) => ({ top: li.offsetTop, height: li.offsetHeight }));
+    const settling = drag.settling;
+    const offsets =
+      settling === undefined
+        ? dragLayout(slots.current, drag.from, drag.dy).offsets
+        : slots.current.map((_, i) =>
+            i === drag.from
+              ? settledOffset(slots.current, drag.from, settling)
+              : dragLayout(
+                  slots.current,
+                  drag.from,
+                  settledOffset(slots.current, drag.from, settling),
+                ).offsets[i],
+          );
+    items.forEach((li, i) => {
+      const lifted = i === drag.from;
+      li.style.transform = `translateY(${offsets[i] ?? 0}px)`;
+      // The dragged row tracks the pointer exactly until it is let go.
+      li.style.transition =
+        lifted && settling === undefined ? 'none' : `transform ${SLIDE_MS}ms ease-out`;
+      if (lifted) {
+        li.style.position = 'relative';
+        li.style.zIndex = '1';
+        li.style.borderRadius = '4px';
+        li.style.background = 'var(--color-surface-raised)';
+        li.style.outline = '1px solid var(--color-line-strong)';
+      }
+    });
+  });
+
+  const drop = (d: Drag) => {
+    const { index } = dragLayout(slots.current, d.from, d.dy);
+    if (index === d.from) {
+      setDrag(null);
+      return;
+    }
+    setDrag({ ...d, settling: index });
+    // Commit now; keep the copy until the row has settled and the canvas has
+    // drawn the new order under it, so nothing jumps back for a frame.
+    onMove(d.taskId, index);
+    setTimeout(() => setDrag(null), SLIDE_MS + 120);
+  };
+
   return (
     <>
-      {rows.map((r) => (
+      {drag ? (
+        <div aria-hidden className="pointer-events-none" style={frame(card.placement)}>
+          <style>{card.css}</style>
+          <div
+            ref={live}
+            className="vo"
+            style={{ width: card.placement.width, height: card.height, overflow: 'hidden' }}
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: checklistHtml escapes every value (checklist-html.test.ts)
+            dangerouslySetInnerHTML={{ __html: drag.html }}
+          />
+        </div>
+      ) : null}
+      {rows.map((r, i) => (
         <button
           key={r.taskId}
           type="button"
@@ -487,37 +607,29 @@ export function ChecklistHandles({
             height: Math.max(14, r.bottom - r.top),
             fontSize: 11 * scale,
             letterSpacing: -2,
-            opacity: drag && drag.taskId !== r.taskId ? 0.4 : 1,
+            // While a task moves, the grips would hang where the rows were.
+            opacity: drag ? 0 : 1,
           }}
           onPointerDown={(e) => {
+            if (drag) return;
             e.preventDefault();
             e.stopPropagation();
             e.currentTarget.setPointerCapture(e.pointerId);
-            setDrag({ taskId: r.taskId, y: e.clientY - offsetTop(e.currentTarget) });
+            slots.current = [];
+            setDrag({ taskId: r.taskId, from: i, startY: e.clientY, dy: 0, html: card.html });
           }}
           onPointerMove={(e) => {
-            if (drag?.taskId === r.taskId)
-              setDrag({ taskId: r.taskId, y: e.clientY - offsetTop(e.currentTarget) });
+            if (drag?.taskId === r.taskId && drag.settling === undefined)
+              setDrag({ ...drag, dy: (e.clientY - drag.startY) / zoom });
           }}
           onPointerUp={() => {
-            if (drag?.taskId !== r.taskId) return;
-            const from = rows.findIndex((x) => x.taskId === r.taskId);
-            const { index } = target(r.taskId, drag.y);
-            setDrag(null);
-            if (index !== from) onMove(r.taskId, index);
+            if (drag?.taskId === r.taskId && drag.settling === undefined) drop(drag);
           }}
-          onPointerCancel={() => setDrag(null)}
+          onPointerCancel={() => drag?.settling === undefined && setDrag(null)}
         >
           ⋮⋮
         </button>
       ))}
-      {at ? (
-        <div
-          aria-hidden
-          className="pointer-events-none absolute h-0.5 rounded bg-accent"
-          style={{ left: gripLeft, top: at.line - 1, width }}
-        />
-      ) : null}
       <button
         type="button"
         data-testid="add-task"
@@ -530,9 +642,4 @@ export function ChecklistHandles({
       </button>
     </>
   );
-}
-
-/** The top of the overlay layer a handle sits in, so client y can be compared with row y. */
-function offsetTop(el: HTMLElement): number {
-  return (el.offsetParent as HTMLElement | null)?.getBoundingClientRect().top ?? 0;
 }
