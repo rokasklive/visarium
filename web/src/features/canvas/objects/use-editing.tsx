@@ -506,27 +506,25 @@ export function useObjectEditing(d: EditingDeps) {
     const view = d.objects.view(item);
     if (!view) return null;
     const k = item.transform.width / view.layout.width;
-    const y = (local: number) => placeAt(item, { x: 0, y: local }, 0).top;
+    const height = item.transform.height / k;
+    // In layout units: the handles are laid out in the card's own frame, which
+    // turns and scales with it.
     const rows = item.content.tasks.flatMap((t) => {
       const r = view.layout.elements.get(t.id);
       // Past a fold the task is not drawn, so it has nothing to grip.
-      if (!r || (r.y + r.height) * k > item.transform.height) return [];
-      return [{ taskId: t.id, top: y(r.y * k), bottom: y((r.y + r.height) * k) }];
+      if (!r || r.y + r.height > height) return [];
+      return [{ taskId: t.id, top: r.y, bottom: r.y + r.height }];
     });
-    const origin = placeAt(item, { x: 0, y: 0 }, 0);
     const id = item.id;
     return (
       <ChecklistHandles
         key={`handles-${id}`}
         rows={rows}
-        // In the card's gutter, left of the task boxes, clear of the resize handle.
-        gripLeft={origin.left + 7 * d.camera.zoom * (item.transform.width / laidWidth(item))}
-        add={{ left: origin.left + 4, top: y(item.transform.height) + 4 }}
         card={{
           placement: placeAt(item, { x: 0, y: 0 }, item.transform.width),
           html: checklistHtml(item.content.title, item.content.tasks),
           css: liveObjectCss(),
-          height: item.transform.height / k,
+          height,
         }}
         onMove={(taskId, index) => d.commit({ type: 'task.move', itemId: id, taskId, index })}
         onAdd={() => openChecklist(item, { index: tasksOf(id).length })}

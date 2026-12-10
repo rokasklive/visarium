@@ -430,7 +430,7 @@ export function StatusMenu({
   );
 }
 
-/** One task row of a selected checklist, in screen px (rotation ignored: a grip is a hint). */
+/** One task row of a selected checklist, in the card's layout units. */
 export interface Row {
   readonly taskId: string;
   readonly top: number;
@@ -501,15 +501,11 @@ function settledOffset(slots: readonly Slot[], from: number, index: number): num
  */
 export function ChecklistHandles({
   rows,
-  gripLeft,
-  add,
   card,
   onMove,
   onAdd,
 }: {
   rows: readonly Row[];
-  gripLeft: number;
-  add: { readonly left: number; readonly top: number };
   card: LiveCard;
   onMove: (taskId: string, index: number) => void;
   onAdd: () => void;
@@ -517,6 +513,7 @@ export function ChecklistHandles({
   type Drag = {
     readonly taskId: string;
     readonly from: number;
+    readonly startX: number;
     readonly startY: number;
     readonly dy: number;
     /** The card as it was when the drag began: the copy must not reorder under the pointer. */
@@ -528,7 +525,12 @@ export function ChecklistHandles({
   const live = useRef<HTMLDivElement | null>(null);
   const slots = useRef<Slot[]>([]);
   const zoom = card.placement.zoom;
-  const scale = Math.min(1.5, Math.max(0.6, zoom));
+  // Handles are laid out in the card's frame, so they scale with it; this keeps
+  // them between 0.6 and 1.5 times their size on screen whatever the zoom.
+  const size = Math.min(1.5, Math.max(0.6, zoom)) / zoom;
+  const turn = (card.placement.rotation * Math.PI) / 180;
+  /** A pointer movement on screen, along the card's own downward axis, in layout units. */
+  const along = (dx: number, dy: number) => (dy * Math.cos(turn) - dx * Math.sin(turn)) / zoom;
 
   // Measured once the copy is up, in layout units (offsetTop ignores the scale).
   useLayoutEffect(() => {
@@ -579,9 +581,10 @@ export function ChecklistHandles({
   };
 
   return (
-    <>
+    // One frame for everything: placed, turned and scaled as the card is.
+    <div className="pointer-events-none" style={frame(card.placement)}>
       {drag ? (
-        <div aria-hidden className="pointer-events-none" style={frame(card.placement)}>
+        <div aria-hidden>
           <style>{card.css}</style>
           <div
             ref={live}
@@ -599,13 +602,14 @@ export function ChecklistHandles({
           aria-label="Drag to reorder"
           title="Drag to reorder (⌥↑/↓ while editing)"
           data-testid="task-grip"
-          className="absolute flex cursor-grab touch-none items-center justify-center rounded text-ink-dim hover:bg-surface-raised hover:text-ink active:cursor-grabbing"
+          className="pointer-events-auto absolute flex cursor-grab touch-none items-center justify-center rounded text-ink-dim hover:bg-surface-raised hover:text-ink active:cursor-grabbing"
           style={{
-            left: gripLeft,
+            // In the card's gutter, left of the task boxes, clear of the resize handle.
+            left: 7,
             top: r.top,
-            width: 14 * scale,
-            height: Math.max(14, r.bottom - r.top),
-            fontSize: 11 * scale,
+            width: 14 * size,
+            height: Math.max(14 * size, r.bottom - r.top),
+            fontSize: 11 * size,
             letterSpacing: -2,
             // While a task moves, the grips would hang where the rows were.
             opacity: drag ? 0 : 1,
@@ -616,11 +620,18 @@ export function ChecklistHandles({
             e.stopPropagation();
             e.currentTarget.setPointerCapture(e.pointerId);
             slots.current = [];
-            setDrag({ taskId: r.taskId, from: i, startY: e.clientY, dy: 0, html: card.html });
+            setDrag({
+              taskId: r.taskId,
+              from: i,
+              startX: e.clientX,
+              startY: e.clientY,
+              dy: 0,
+              html: card.html,
+            });
           }}
           onPointerMove={(e) => {
             if (drag?.taskId === r.taskId && drag.settling === undefined)
-              setDrag({ ...drag, dy: (e.clientY - drag.startY) / zoom });
+              setDrag({ ...drag, dy: along(e.clientX - drag.startX, e.clientY - drag.startY) });
           }}
           onPointerUp={() => {
             if (drag?.taskId === r.taskId && drag.settling === undefined) drop(drag);
@@ -633,13 +644,13 @@ export function ChecklistHandles({
       <button
         type="button"
         data-testid="add-task"
-        className="absolute rounded px-1.5 py-0.5 text-ink-dim hover:bg-surface-raised hover:text-ink"
-        style={{ left: add.left, top: add.top, fontSize: 12 * scale }}
+        className="pointer-events-auto absolute rounded px-1.5 py-0.5 text-ink-dim hover:bg-surface-raised hover:text-ink"
+        style={{ left: 4, top: card.height + 4 * size, fontSize: 12 * size }}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={onAdd}
       >
         + Add task
       </button>
-    </>
+    </div>
   );
 }
