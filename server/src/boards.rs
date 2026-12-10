@@ -682,6 +682,13 @@ pub enum Op {
     },
     #[serde(rename = "task.remove", rename_all = "camelCase")]
     TaskRemove { item_id: Uuid, task_id: String },
+    /// Moves a task to `index` (clamped) in the list without it; its id is kept.
+    #[serde(rename = "task.move", rename_all = "camelCase")]
+    TaskMove {
+        item_id: Uuid,
+        task_id: String,
+        index: usize,
+    },
     #[serde(rename = "link.add", rename_all = "camelCase")]
     LinkAdd {
         link_id: Uuid,
@@ -866,6 +873,7 @@ impl Op {
             | Op::TaskAdd { item_id, .. }
             | Op::TaskSet { item_id, .. }
             | Op::TaskRemove { item_id, .. }
+            | Op::TaskMove { item_id, .. }
             | Op::AppOutput { item_id, .. }
             | Op::AppOutputRevert { item_id, .. }
             | Op::AppSet { item_id, .. }
@@ -1332,6 +1340,25 @@ async fn apply_one(tx: &mut Transaction<'_, Sqlite>, board: &str, op: &Op) -> Ap
             let before = list.tasks.len();
             list.tasks.retain(|t| &t.id != task_id);
             if list.tasks.len() != before {
+                save_checklist(tx, board, item_id, &list).await?;
+            }
+        }
+        Op::TaskMove {
+            item_id,
+            task_id,
+            index,
+        } => {
+            let Some(mut list) = checklist(tx, board, item_id).await? else {
+                return Ok(());
+            };
+            // Tolerant like task.set: a task removed meanwhile is nothing to move.
+            let Some(from) = list.tasks.iter().position(|t| &t.id == task_id) else {
+                return Ok(());
+            };
+            let task = list.tasks.remove(from);
+            let to = (*index).min(list.tasks.len());
+            list.tasks.insert(to, task);
+            if to != from {
                 save_checklist(tx, board, item_id, &list).await?;
             }
         }

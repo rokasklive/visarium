@@ -58,10 +58,32 @@ export function taskBoxChecked(source: string, index: number): boolean {
   return false;
 }
 
-/** A click moves a task on; Shift marks it blocked, or unblocks it (spec). */
-export function nextState(state: TaskState, shift: boolean): TaskState {
+/**
+ * A click ticks a task off, or back on; Shift marks it blocked, or unblocks it
+ * (spec). Doing is in the task's menu: Alt on an item starts a link.
+ */
+export function nextState(state: TaskState, shift = false): TaskState {
   if (shift) return state === 'blocked' ? 'todo' : 'blocked';
-  return state === 'todo' ? 'doing' : state === 'doing' ? 'done' : 'todo';
+  return state === 'done' ? 'todo' : 'done';
+}
+
+const LIST_MARK = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[([ xX])\]\s*)?/;
+
+/**
+ * Pasted text as tasks, one per non-blank line: a leading bullet or number is
+ * dropped, and `[x]` makes the task done. Text capped as the server caps it.
+ */
+export function taskLines(text: string): { text: string; done: boolean }[] {
+  return text
+    .split(/\r\n|\r|\n/)
+    .map((line) => {
+      const m = LIST_MARK.exec(line);
+      return {
+        text: (m ? line.slice(m[0].length) : line).trim().slice(0, 500),
+        done: m?.[1] !== undefined && m[1] !== ' ',
+      };
+    })
+    .filter((t) => t.text !== '');
 }
 
 /** An id unique within the checklist: `t` and one past the highest number in use. */

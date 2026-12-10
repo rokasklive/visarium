@@ -8,6 +8,7 @@ import {
   nextState,
   setTaskBox,
   taskBoxChecked,
+  taskLines,
   worldToLocal,
 } from './interact';
 import type { Layout } from './layout';
@@ -33,15 +34,20 @@ describe('a checkbox in a note', () => {
 });
 
 describe('task state', () => {
-  it('moves on with a click and blocks with Shift', () => {
-    expect(['todo', 'doing', 'done'].map((s) => nextState(s as never, false))).toEqual([
-      'doing',
-      'done',
-      'todo',
-    ]);
+  it('ticks off with a click and blocks with Shift', () => {
+    const states = ['todo', 'doing', 'done', 'blocked'] as const;
+    expect(states.map((s) => nextState(s))).toEqual(['done', 'done', 'todo', 'done']);
     expect(nextState('doing', true)).toBe('blocked');
     expect(nextState('blocked', true)).toBe('todo');
-    expect(nextState('blocked', false)).toBe('todo');
+  });
+
+  it('reads pasted lines as tasks', () => {
+    expect(taskLines('- [ ] one\n\n* [x] two\n3. three\n  plain  \n- [X]')).toEqual([
+      { text: 'one', done: false },
+      { text: 'two', done: true },
+      { text: 'three', done: false },
+      { text: 'plain', done: false },
+    ]);
   });
 
   it('mints ids past the highest in use', () => {

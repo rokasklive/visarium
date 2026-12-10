@@ -48,7 +48,7 @@ use tower_http::compression::CompressionLayer;
 use crate::error::ApiError;
 
 /// Must match PROTOCOL_VERSION in packages/canvas-core/src/protocol.ts.
-pub const PROTOCOL_VERSION: i64 = 4;
+pub const PROTOCOL_VERSION: i64 = 5;
 
 #[derive(Clone, Debug, Default)]
 pub struct Config {

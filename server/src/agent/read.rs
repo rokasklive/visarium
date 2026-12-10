@@ -1525,6 +1525,12 @@ pub fn describe(b: &BoardData, op: &Value) -> String {
             format!("set {}/{} {}", item(), s("taskId"), what.join(", "))
         }
         "task.remove" => format!("removed task {}/{}", item(), s("taskId")),
+        "task.move" => format!(
+            "moved task {}/{} to position {}",
+            item(),
+            s("taskId"),
+            op.get("index").and_then(Value::as_u64).unwrap_or(0) + 1
+        ),
         "link.add" => format!(
             "linked {} {} {}",
             anchor(op.get("from").unwrap_or(&Value::Null)),

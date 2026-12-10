@@ -362,14 +362,24 @@ export function checklistHtml(
   title: string,
   tasks: readonly { id: string; text: string; state: string }[],
 ): string {
-  const head = title ? `<div class="vo-title" data-title="">${escapeHtml(title)}</div>` : '';
+  // An untitled list still has a title row to click: a placeholder, not nothing.
+  const head = title
+    ? `<div class="vo-title" data-title="">${escapeHtml(title)}</div>`
+    : '<div class="vo-title vo-ph" data-title="" data-chrome="">Untitled checklist</div>';
+  const done = tasks.filter((t) => t.state === 'done').length;
+  const count = tasks.length
+    ? `<span class="vo-count" data-chrome="">${done}/${tasks.length}</span>`
+    : '';
   const rows = tasks
     .map(
       (t) =>
         `<li class="${escapeHtml(t.state)}" data-task="${escapeHtml(t.id)}"><span class="vo-st ${escapeHtml(t.state)}"></span><span class="vo-text">${escapeHtml(t.text)}</span></li>`,
     )
     .join('');
-  return `${head}<ul class="vo-tasks">${rows}</ul>`;
+  const body = rows
+    ? `<ul class="vo-tasks">${rows}</ul>`
+    : '<p class="vo-empty" data-chrome="">No tasks yet</p>';
+  return `<div class="vo-list"><div class="vo-head">${head}${count}</div>${body}</div>`;
 }
 
 /**

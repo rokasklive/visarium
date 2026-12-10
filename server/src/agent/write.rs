@@ -1563,6 +1563,45 @@ async fn tasks(app: &AppState, caller: &Caller, args: &Value) -> Result<Out, Fai
             index,
         });
     }
+    // Moves go after adds, so a task just added can be placed; each position is
+    // taken from the list as the changes before it left it.
+    for m in args
+        .get("move")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = task_id(arg_str(m, "task")?).to_string();
+        let Some(from) = order.iter().position(|t| *t == id) else {
+            return Err(format!(
+                "{r} has no task {id}; its tasks are {}. Nothing was changed.",
+                known()
+            ));
+        };
+        order.remove(from);
+        let after = opt_str(m, "after").map(task_id).unwrap_or("");
+        let index = if after.is_empty() {
+            0
+        } else {
+            order.iter().position(|t| t == after).ok_or_else(|| {
+                format!(
+                    "{r} has no other task {after} to move {id} after; its tasks are {}.",
+                    known()
+                )
+            })? + 1
+        };
+        order.insert(index, id.clone());
+        said.push(if index == 0 {
+            format!("moved {r}/{id} to the top")
+        } else {
+            format!("moved {r}/{id} after {after}")
+        });
+        ops.push(Op::TaskMove {
+            item_id,
+            task_id: id,
+            index,
+        });
+    }
     for rm in args
         .get("remove")
         .and_then(Value::as_array)
@@ -1583,7 +1622,7 @@ async fn tasks(app: &AppState, caller: &Caller, args: &Value) -> Result<Out, Fai
         });
     }
     if ops.is_empty() {
-        return Err("Nothing to do: give add, set, remove or title.".into());
+        return Err("Nothing to do: give add, set, move, remove or title.".into());
     }
     let revision = commit(app, caller, b.id, ops).await?;
     let after = reload(app, &b).await?;

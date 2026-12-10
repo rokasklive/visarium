@@ -39,6 +39,7 @@ const BOARD_SHORTCUTS: readonly Shortcut[] = [
     needsEdit: true,
     handles: 'startNewNote.current(world)',
   },
+  { keys: ['K'], label: 'New checklist', needsEdit: true, handles: 'newChecklistMid.current()' },
   { keys: ['Right click'], label: 'Menu', handles: 'openMenuAt(' },
   { keys: ['Alt + drag'], label: 'Link', needsEdit: true, handles: 'startLink(item' },
   // A click selects the whole group.

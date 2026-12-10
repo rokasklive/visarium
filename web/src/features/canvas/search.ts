@@ -43,7 +43,8 @@ export function textIndex(root: Node): TextIndex {
   let block: Element | null | undefined;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement;
-    if (!parent || UNDRAWN.has(parent.localName)) continue;
+    // Labels the object draws for itself (a count, a placeholder) are not its text.
+    if (!parent || UNDRAWN.has(parent.localName) || parent.closest('[data-chrome]')) continue;
     const data = (node as Text).data;
     if (data === '') continue;
     const own = parent.closest(BLOCK);

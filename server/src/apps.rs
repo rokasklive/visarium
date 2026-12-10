@@ -2253,6 +2253,7 @@ pub fn schedule(
             | Op::TaskAdd { item_id, .. }
             | Op::TaskSet { item_id, .. }
             | Op::TaskRemove { item_id, .. }
+            | Op::TaskMove { item_id, .. }
             | Op::AppSet { item_id, .. } => {
                 item.get_or_insert(*item_id);
                 relevant = true;

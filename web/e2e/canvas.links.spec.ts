@@ -669,7 +669,8 @@ test('far out, a card too narrow for its link count or fold hint draws neither; 
     await page.mouse.move(c.x + 400, c.y - 300);
   };
   // At about 0.3 the notes are too narrow for their counts and the long note
-  // for its hint; the wider diagram still holds its count.
+  // for its hint; the wider diagram still holds its count, and so does the
+  // checklist, whose card is drawn at its full width.
   await zoom(120);
   await expect
     .poll(async () =>
@@ -677,7 +678,7 @@ test('far out, a card too narrow for its link count or fold hint draws neither; 
         (t) => t.startsWith('Select to read') || /^\d+ links?$/.test(t),
       ),
     )
-    .toEqual(['6 links']);
+    .toEqual(['6 links', '1 link']);
 
   await zoom(-120);
   await expect.poll(() => drawnNow(page)).toEqual(expect.arrayContaining(['5 links', hint]));

@@ -271,7 +271,9 @@ test('ticking a checkbox in a note changes that line of its source and nothing e
   }
 });
 
-test('a checklist moves tasks on with clicks and is typed into line by line', async ({ page }) => {
+test('a checklist ticks tasks off with a click and is typed into line by line', async ({
+  page,
+}) => {
   const posted = await stubBoard(page, [checklist()]);
   const centre = await open(page);
   const marker = await controlCentre(
@@ -283,7 +285,7 @@ test('a checklist moves tasks on with clicks and is typed into line by line', as
 
   await page.mouse.click(marker.x, marker.y);
   await expect.poll(() => ofType(posted, 'task.set').length).toBe(1);
-  expect(ofType(posted, 'task.set')[0]).toMatchObject({ taskId: 't2', state: 'doing' });
+  expect(ofType(posted, 'task.set')[0]).toMatchObject({ taskId: 't2', state: 'done' });
   await page.keyboard.down('Shift');
   await page.mouse.click(marker.x, marker.y);
   await page.keyboard.up('Shift');
@@ -331,6 +333,65 @@ test('a checklist moves tasks on with clicks and is typed into line by line', as
   await page.keyboard.press('Backspace');
   await expect.poll(() => ofType(posted, 'task.remove').length).toBe(1);
   expect(ofType(posted, 'task.remove')[0]).toMatchObject({ taskId: 't3' });
+});
+
+test('a new checklist is a draft until something is typed in it', async ({ page }) => {
+  const posted = await stubBoard(page, []);
+  await open(page);
+
+  // Walked away from empty: nothing is made.
+  await page.keyboard.press('k');
+  await expect(page.getByTestId('checklist-draft')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Checklist title' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('checklist-draft')).toHaveCount(0);
+
+  // Title, Enter, a task, Enter: one checklist, and the next task open.
+  await page.getByRole('button', { name: 'Checklist', exact: true }).click();
+  await page.keyboard.type('Release');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Tag the build');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => ofType(posted, 'item.create').length).toBe(1);
+  expect(ofType(posted, 'item.create')[0]).toMatchObject({
+    content: { kind: 'checklist', title: 'Release', tasks: [{ id: 't1', text: 'Tag the build' }] },
+  });
+  await expect(page.getByRole('textbox', { name: 'New task' })).toBeFocused();
+
+  // Several lines pasted into it are several tasks, `[x]` done.
+  await page.getByRole('textbox', { name: 'New task' }).evaluate((el) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', '- [ ] Write notes\n- [x] Bump version');
+    el.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+    );
+  });
+  await expect.poll(() => ofType(posted, 'task.add').length).toBe(2);
+  expect(ofType(posted, 'task.add').map((o) => [o.task, o.index])).toMatchObject([
+    [{ id: 't2', text: 'Write notes', state: 'todo' }, 1],
+    [{ id: 't3', text: 'Bump version', state: 'done' }, 2],
+  ]);
+  expect(ofType(posted, 'item.create')).toHaveLength(1);
+});
+
+test('a task moves with Alt and the arrows, keeping its id', async ({ page }) => {
+  const posted = await stubBoard(page, [checklist()]);
+  const centre = await open(page);
+  const text = await controlCentre(
+    page,
+    centre,
+    LIST,
+    (h) => h.kind === 'task-text' && h.taskId === 't2',
+  );
+  await page.mouse.click(text.x, text.y);
+  await expect(page.getByRole('textbox', { name: 'Task' })).toHaveValue('Keys');
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect.poll(() => ofType(posted, 'task.move').length).toBe(1);
+  expect(ofType(posted, 'task.move')[0]).toMatchObject({ itemId: LIST, taskId: 't2', index: 0 });
+  // Still editing the same task, which ↓ leaves for the one below it.
+  await expect(page.getByRole('textbox', { name: 'Task' })).toHaveValue('Keys');
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('textbox', { name: 'Task' })).toHaveValue('Interface');
 });
 
 test('hovering a task says who last changed it', async ({ page }) => {

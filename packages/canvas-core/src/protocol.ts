@@ -45,6 +45,8 @@
  * Collision ADDED `item.collides` and `group.collides` and PROTOCOL_VERSION
  * MOVED TO 4, by the same rule.
  *
+ * Reordering tasks ADDED `task.move` and PROTOCOL_VERSION MOVED TO 5.
+ *
  * `item.create` gaining an optional `appearance` is, separately, exactly the
  * compatible case: a client that sends none is still understood, and the server
  * defaults it.
@@ -54,7 +56,7 @@ import type { Transform } from './geometry';
 import type { ActorId, CanvasId, ItemId } from './ids';
 import type { CanvasOperationBody } from './operations';
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /**
  * How many actors can be told apart by colour.
