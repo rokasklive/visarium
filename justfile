@@ -23,8 +23,12 @@ export VITE_BACKEND_URL := "http://localhost:" + api_port
 default:
     @just --list
 
+# Cargo never deletes stale builds, so start over once target/ passes 10 GB
+_trim:
+    @if [ -d target ] && [ "$(du -sk target | cut -f1)" -gt 10485760 ]; then cargo clean; fi
+
 # Rust server + Vite in one terminal; Ctrl-C stops both
-dev:
+dev: _trim
     #!/usr/bin/env bash
     echo "  backend   http://localhost:{{api_port}}"
     echo "  frontend  http://localhost:{{web_port}}   <- open this one"
@@ -34,7 +38,7 @@ dev:
     wait -n
 
 # Just the server
-backend:
+backend: _trim
     cargo run -p visarium-server
 
 # Just Vite (--strictPort: a silently moved port breaks the proxy and cookies)
@@ -46,15 +50,15 @@ licenses:
     node web/scripts/licenses.mjs
 
 # The desktop app, as "Visarium Dev": its own library, settings and storage, never the installed app's
-desktop:
+desktop: _trim
     pnpm desktop
 
 # A release .app / installer
-desktop-build:
+desktop-build: _trim
     pnpm desktop:build
 
 # Everything CI checks: formatting, lints, types, dependencies, then the tests
-check:
+check: _trim
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     pnpm check
@@ -64,7 +68,7 @@ check:
     just test
 
 # Rust and TypeScript tests, and proof the production bundle has no dev tools
-test:
+test: _trim
     cargo test --workspace
     pnpm test
     pnpm --filter @visarium/web build
