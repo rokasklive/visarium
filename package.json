@@ -20,9 +20,9 @@
     "desktop:build": "tauri build"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.10",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@tauri-apps/cli": "2.12.6",
+    "@tauri-apps/cli": "2.13.0",
     "typescript": "7.0.2"
   }
 }

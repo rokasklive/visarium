@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@visarium/canvas-core": "workspace:*",
-    "konva": "10.11.0"
+    "konva": "10.12.0"
   },
   "devDependencies": {
     "vitest": "5.1.2"
