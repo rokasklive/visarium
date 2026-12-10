@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.4.0
+
+- Self-hosted servers: this update migrates the database. Canvas apps need a second hostname for their sandbox, set with VISARIUM_APPS_ORIGIN; without it, apps show as cards and say so. Browser tabs left open across the upgrade are asked to reload.
+- Canvas apps, in Labs: turn them on under Settings → Labs to put small live apps on the board, written as HTML or OpenUI by you or an agent. Other items feed them data, an app can update a checklist, and an app can draw on an MCP server's tools.
+- Links now draw as cables that route around cards, share lanes where they meet, take their source item's colour and light up when you hover a card.
+- Tidy (Shift+T) lays out a selection: it docks margin notes beside what they describe, keeps frames together, pulls linked items closer and clears overlaps, as one undo step. Agents have a tidy tool too.
+- New notes and checklists start at a width that fits their text, and long text cards fold at a set height and open when selected.
+- Checklists are easier to make and edit. The Checklist button, K and the board menu open a draft that disappears if you leave it empty; a click ticks a task; Up, Down and Tab move between tasks; a pasted list becomes one task per line.
+- Drag a task by its grip, or use Alt+Up and Alt+Down, to reorder a checklist. Task references and links stay with the task.
+- Large boards with many links open and redraw much faster, and diagrams you have already seen load almost at once.
+- Clicking a group's title zooms to the group, and far out the board hides link counts and hints that no longer fit.
+
 ## v0.3.0
 
 - A plain scroll now moves around the board and a pinch zooms. To make the scroll wheel zoom again, turn on Scroll wheel zooms under Settings → Canvas.
