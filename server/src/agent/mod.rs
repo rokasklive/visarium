@@ -929,11 +929,12 @@ fn tools() -> Value {
             "required": ["board", "ref"] },
           "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false } },
         { "name": "tasks", "title": "Change a checklist",
-          "description": "Several changes to one checklist at once, applied together: add tasks, set a task's state (todo, doing, done, blocked) or text, remove tasks, retitle. Each change touches only its own task, so people can work on the same list.",
+          "description": "Several changes to one checklist at once, applied together: add tasks, set a task's state (todo, doing, done, blocked) or text, move tasks, remove tasks, retitle. Each change touches only its own task, so people can work on the same list.",
           "inputSchema": { "type": "object", "properties": {
               "board": board, "ref": r("The checklist, e.g. c1."),
               "add": { "type": "array", "items": { "type": "object", "properties": { "text": { "type": "string" }, "state": { "type": "string", "enum": ["todo", "doing", "done", "blocked"] }, "after": { "type": "string", "description": "Insert after this task id (t3); default is at the end." } }, "required": ["text"] } },
               "set": { "type": "array", "items": { "type": "object", "properties": { "task": { "type": "string", "description": "t3 or c1/t3" }, "state": { "type": "string", "enum": ["todo", "doing", "done", "blocked"] }, "text": { "type": "string" } }, "required": ["task"] } },
+              "move": { "type": "array", "items": { "type": "object", "properties": { "task": { "type": "string", "description": "t3 or c1/t3" }, "after": { "type": "string", "description": "Place it after this task id; empty or absent moves it to the top." } }, "required": ["task"] }, "description": "Reorder tasks; each keeps its id, so refs and links to it still hold." },
               "remove": { "type": "array", "items": { "type": "string" }, "description": "Task ids to remove." },
               "title": r("A new title."), "request_id": request_id },
             "required": ["board", "ref"] },

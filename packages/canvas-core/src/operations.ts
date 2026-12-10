@@ -162,6 +162,13 @@ export type CanvasOperationBody =
       readonly at?: string | null;
     }
   | { readonly type: 'task.remove'; readonly itemId: ItemId; readonly taskId: string }
+  /** Move a task to `index` (clamped) in the list without it; its id is kept. */
+  | {
+      readonly type: 'task.move';
+      readonly itemId: ItemId;
+      readonly taskId: string;
+      readonly index: number;
+    }
   | {
       readonly type: 'link.add';
       readonly linkId: LinkId;

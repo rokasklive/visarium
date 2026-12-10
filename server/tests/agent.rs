@@ -1565,6 +1565,40 @@ async fn source_edits_are_exact_guarded_and_report_their_effect() {
 }
 
 #[tokio::test]
+async fn tasks_move_keeping_their_ids() {
+    let w = world().await;
+    let text = w
+        .ok(
+            "tasks",
+            json!({ "board": "Offline sync", "ref": "c1",
+            "move": [{ "task": "c1/t3" }, { "task": "t1", "after": "t5" }] }),
+        )
+        .await;
+    assert!(
+        text.contains("moved c1/t3 to the top") && text.contains("moved c1/t1 after t5"),
+        "{text}"
+    );
+    let b = w.data().await;
+    let ids: Vec<String> = b
+        .checklist(b.resolve_item("c1").unwrap())
+        .unwrap()
+        .tasks
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    assert_eq!(ids[0], "t3");
+    let t5 = ids.iter().position(|t| t == "t5").unwrap();
+    assert_eq!(ids[t5 + 1], "t1");
+    let err = w
+        .fails(
+            "tasks",
+            json!({ "board": "Offline sync", "ref": "c1", "move": [{ "task": "t99" }] }),
+        )
+        .await;
+    assert!(err.contains("no task t99"), "{err}");
+}
+
+#[tokio::test]
 async fn checklist_batches_touch_only_their_tasks() {
     let w = world().await;
     let ana = person(&w.app, "ana", "Ana").await;

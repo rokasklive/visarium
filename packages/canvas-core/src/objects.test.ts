@@ -174,6 +174,8 @@ describe('operations on objects, and their inverses', () => {
     roundTrip(board(), { type: 'task.set', itemId: LIST, taskId: 't2', state: 'doing' }));
   it('removes a task, and undo puts it back where it was', () =>
     roundTrip(board(), { type: 'task.remove', itemId: LIST, taskId: 't1' }));
+  it('moves a task, keeping its id, and undo moves it back', () =>
+    roundTrip(board(), { type: 'task.move', itemId: LIST, taskId: 't1', index: 1 }));
   it('adds, retypes and deletes links', () => {
     const d = board();
     roundTrip(d, {

@@ -214,6 +214,10 @@ function operation(value: unknown): unknown | null {
         : null;
     case 'task.remove':
       return str(value.itemId) && str(value.taskId) ? value : null;
+    case 'task.move':
+      return str(value.itemId) && str(value.taskId) && int(value.index) && value.index >= 0
+        ? value
+        : null;
     case 'link.add':
       return str(value.linkId) &&
         anchor(value.from) &&

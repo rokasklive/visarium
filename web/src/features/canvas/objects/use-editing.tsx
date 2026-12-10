@@ -27,7 +27,15 @@ import {
 import { type ReactNode, useCallback, useRef, useState } from 'react';
 import { personName } from '~/api/boards';
 import type { BoardRealtime } from '../realtime';
-import { FieldEditor, type Placement, SourceEditor, StatusMenu } from './editor';
+import {
+  ChecklistDraft,
+  ChecklistHandles,
+  type FieldActions,
+  FieldEditor,
+  type Placement,
+  SourceEditor,
+  StatusMenu,
+} from './editor';
 import {
   createObject,
   hitAt,
@@ -36,10 +44,11 @@ import {
   nextState,
   setTaskBox,
   taskBoxChecked,
+  taskLines,
   toLayout,
   worldToLocal,
 } from './interact';
-import { type LocalRect, laidWidth } from './layout';
+import { checklistHtml, type LocalRect, laidWidth, liveObjectCss } from './layout';
 import { noteStatus, STATES, statusLabel, withStatus } from './status';
 import type { ObjectLayouts } from './store';
 
@@ -51,6 +60,7 @@ const MAX_TEXT = 60_000;
 type Editing =
   | { readonly kind: 'source'; readonly itemId: ItemId }
   | { readonly kind: 'new-note'; readonly at: Vec2 }
+  | { readonly kind: 'new-checklist'; readonly at: Vec2 }
   | { readonly kind: 'task'; readonly itemId: ItemId; readonly taskId: string }
   | { readonly kind: 'task-new'; readonly itemId: ItemId; readonly index: number }
   | { readonly kind: 'title'; readonly itemId: ItemId }
@@ -208,9 +218,6 @@ export function useObjectEditing(d: EditingDeps) {
     if (text.trim()) place([classifyText(text)], at);
   };
 
-  // --- checklists ------------------------------------------------------------
-
-  /** An empty checklist at a world point, its title open for typing; Enter moves on to the first task. */
   /** A starter flowchart where asked, with its source open to be written (canvas/context-menu). */
   const newDiagram = (at: Vec2) => {
     if (!d.editable) return;
@@ -226,14 +233,6 @@ export function useObjectEditing(d: EditingDeps) {
     d.select([itemId]);
     const item = d.doc.item(itemId);
     if (item) openSource(item);
-  };
-
-  const newChecklist = (at: Vec2) => {
-    if (!d.editable) return;
-    const itemId = newItemId();
-    d.commit(createObject(itemId, { kind: 'checklist', title: '', tasks: [] }, at, topZ(d.doc)));
-    d.select([itemId]);
-    setEditing({ kind: 'title', itemId });
   };
 
   /** An app centred on a world point, selected: what "Add MCP app…" makes (canvas/app-sources). */
@@ -252,6 +251,36 @@ export function useObjectEditing(d: EditingDeps) {
     d.select([itemId]);
   };
 
+  // --- checklists ------------------------------------------------------------
+
+  /**
+   * A checklist to type at a world point: a draft card, title first, made only
+   * once something is typed (canvas/checklists), so walking away leaves nothing.
+   */
+  const newChecklist = (at: Vec2) => {
+    if (!d.editable) return;
+    d.select([]);
+    setEditing({ kind: 'new-checklist', at });
+  };
+
+  /** The draft, made real: its title and tasks, then the next task open if asked. */
+  const createChecklist = (at: Vec2, title: string, lines: string, next: 'task' | 'stop') => {
+    const tasks: Task[] = [];
+    for (const line of taskLines(lines).slice(0, 200)) {
+      tasks.push({
+        id: newTaskId(tasks),
+        text: line.text,
+        state: line.done ? 'done' : 'todo',
+        ...stamp(),
+      });
+    }
+    const itemId = newItemId();
+    const content = { kind: 'checklist' as const, title: title.trim().slice(0, 200), tasks };
+    d.commit(createObject(itemId, content, at, topZ(d.doc)));
+    d.select([itemId]);
+    setEditing(next === 'task' ? { kind: 'task-new', itemId, index: tasks.length } : null);
+  };
+
   const tasksOf = (itemId: ItemId): readonly Task[] => {
     const c = d.doc.item(itemId)?.content;
     return c?.kind === 'checklist' ? c.tasks : [];
@@ -266,12 +295,81 @@ export function useObjectEditing(d: EditingDeps) {
       d.commit({ type: 'task.set', itemId, taskId, text: trimmed, ...stamp() });
   };
 
-  const addTask = (itemId: ItemId, index: number, text: string): boolean => {
-    const trimmed = text.trim().slice(0, 500);
-    if (!trimmed) return false;
-    const task: Task = { id: newTaskId(tasksOf(itemId)), text: trimmed, state: 'todo', ...stamp() };
-    d.commit({ type: 'task.add', itemId, task, index });
-    return true;
+  const commitTitle = (itemId: ItemId, text: string) => {
+    const c = d.doc.item(itemId)?.content;
+    const title = text.trim().slice(0, 200);
+    if (c?.kind === 'checklist' && title !== c.title)
+      d.commit({ type: 'checklist.title', itemId, title });
+  };
+
+  /** Pasted or typed lines as tasks at `index`, in one undo step. How many were added. */
+  const addTasks = (itemId: ItemId, index: number, text: string): number => {
+    const all = [...tasksOf(itemId)];
+    const room = Math.max(0, 200 - all.length);
+    const bodies: CanvasOperationBody[] = [];
+    for (const [i, line] of taskLines(text).slice(0, room).entries()) {
+      const task: Task = {
+        id: newTaskId(all),
+        text: line.text,
+        state: line.done ? 'done' : 'todo',
+        ...stamp(),
+      };
+      all.push(task);
+      bodies.push({ type: 'task.add', itemId, task, index: index + i });
+    }
+    if (bodies.length) d.commit(...bodies);
+    return bodies.length;
+  };
+
+  /** Edit the line at `index`: the title before the first task, a new one past the last. */
+  const editLine = (itemId: ItemId, index: number) => {
+    const tasks = tasksOf(itemId);
+    const task = tasks[index];
+    if (index < 0) setEditing({ kind: 'title', itemId });
+    else if (task) setEditing({ kind: 'task', itemId, taskId: task.id });
+    else setEditing({ kind: 'task-new', itemId, index: tasks.length });
+  };
+
+  /** One place up or down, keeping the task's id (and so its refs and links). */
+  const moveTask = (itemId: ItemId, taskId: string, dir: -1 | 1) => {
+    const tasks = tasksOf(itemId);
+    const from = tasks.findIndex((t) => t.id === taskId);
+    const to = from + dir;
+    if (from < 0 || to < 0 || to >= tasks.length) return;
+    d.commit({ type: 'task.move', itemId, taskId, index: to });
+  };
+
+  const toggleDone = (itemId: ItemId, taskId: string) => {
+    const task = tasksOf(itemId).find((t) => t.id === taskId);
+    if (task)
+      d.commit({
+        type: 'task.set',
+        itemId,
+        taskId,
+        state: task.state === 'done' ? 'todo' : 'done',
+        ...stamp(),
+      });
+  };
+
+  /** The done tasks, gone in one undo step. */
+  const clearDone = (itemId: ItemId) => {
+    const done = tasksOf(itemId).filter((t) => t.state === 'done');
+    if (done.length)
+      d.commit(
+        ...done.map((t): CanvasOperationBody => ({ type: 'task.remove', itemId, taskId: t.id })),
+      );
+  };
+
+  /** Opens a checklist's title, a task, or a new task at an index (the menus' Rename, Edit, Add). */
+  const openChecklist = (
+    item: CanvasItem,
+    at: { readonly title: true } | { readonly taskId: string } | { readonly index: number },
+  ) => {
+    if (item.content.kind !== 'checklist' || !canEdit(item)) return;
+    d.select([item.id]);
+    if ('title' in at) setEditing({ kind: 'title', itemId: item.id });
+    else if ('taskId' in at) setEditing({ kind: 'task', itemId: item.id, taskId: at.taskId });
+    else setEditing({ kind: 'task-new', itemId: item.id, index: at.index });
   };
 
   // --- pointer -------------------------------------------------------------
@@ -346,9 +444,15 @@ export function useObjectEditing(d: EditingDeps) {
       item?.content.kind === 'checklist'
         ? item.content.tasks.find((t) => t.id === hit.taskId)
         : undefined;
-    const text = task?.by
+    // Over a marker it also says what a click does: the states are not obvious.
+    const how =
+      hit?.kind === 'task-state' && task && canEdit(item as CanvasItem)
+        ? `${task.state === 'done' ? 'Click to reopen' : 'Click to mark done'} · ⇧-click blocked · right-click for more`
+        : null;
+    const who = task?.by
       ? `${credit(task, d.me, personName)} · ${task.state}${task.at ? ` · ${when(task.at)}` : ''}`
       : null;
+    const text = [how, who].filter(Boolean).join('\n') || null;
     setTip((current) =>
       text === null
         ? null
@@ -381,15 +485,51 @@ export function useObjectEditing(d: EditingDeps) {
 
   const rectOf = (
     item: CanvasItem,
-    kind: 'task-text' | 'title' | 'status',
+    kind: 'task-text' | 'task-state' | 'title' | 'status',
     taskId?: string,
   ): LocalRect | undefined => {
     const view = d.objects.view(item);
     const hit = view?.layout.hits.find(
-      (h) => h.kind === kind && (kind !== 'task-text' || ('taskId' in h && h.taskId === taskId)),
+      (h) => h.kind === kind && (!taskId || ('taskId' in h && h.taskId === taskId)),
     );
     if (!hit || !view) return undefined;
     return scaleRect(hit.rect, item.transform.width / view.layout.width);
+  };
+
+  /**
+   * A selected checklist's grips and Add task button, when it can be changed and
+   * nothing is being typed or dragged (`hidden`).
+   */
+  const handles = (item: CanvasItem | undefined, hidden: boolean): ReactNode => {
+    if (hidden || editing || !item || item.content.kind !== 'checklist' || !canEdit(item))
+      return null;
+    const view = d.objects.view(item);
+    if (!view) return null;
+    const k = item.transform.width / view.layout.width;
+    const height = item.transform.height / k;
+    // In layout units: the handles are laid out in the card's own frame, which
+    // turns and scales with it.
+    const rows = item.content.tasks.flatMap((t) => {
+      const r = view.layout.elements.get(t.id);
+      // Past a fold the task is not drawn, so it has nothing to grip.
+      if (!r || r.y + r.height > height) return [];
+      return [{ taskId: t.id, top: r.y, bottom: r.y + r.height }];
+    });
+    const id = item.id;
+    return (
+      <ChecklistHandles
+        key={`handles-${id}`}
+        rows={rows}
+        card={{
+          placement: placeAt(item, { x: 0, y: 0 }, item.transform.width),
+          html: checklistHtml(item.content.title, item.content.tasks),
+          css: liveObjectCss(),
+          height,
+        }}
+        onMove={(taskId, index) => d.commit({ type: 'task.move', itemId: id, taskId, index })}
+        onAdd={() => openChecklist(item, { index: tasksOf(id).length })}
+      />
+    );
   };
 
   let overlay: ReactNode = null;
@@ -424,95 +564,137 @@ export function useObjectEditing(d: EditingDeps) {
         onDone={(text) => finishNewNote(e.at, text)}
       />
     );
+  } else if (e?.kind === 'new-checklist') {
+    const at = worldToScreen(d.camera, d.size, { x: e.at.x - 160, y: e.at.y });
+    overlay = (
+      <ChecklistDraft
+        key="new-checklist"
+        placement={{ left: at.x, top: at.y, rotation: 0, zoom: d.camera.zoom, width: 320 }}
+        onCreate={(title, lines, next) => createChecklist(e.at, title, lines, next)}
+        onCancel={() => setEditing(null)}
+      />
+    );
   } else if (e?.kind === 'task' && item?.content.kind === 'checklist') {
-    const task = item.content.tasks.find((t) => t.id === e.taskId);
-    const index = item.content.tasks.findIndex((t) => t.id === e.taskId);
+    const tasks = item.content.tasks;
+    const task = tasks.find((t) => t.id === e.taskId);
+    const index = tasks.findIndex((t) => t.id === e.taskId);
     if (task) {
+      const id = item.id;
       overlay = (
         <FieldEditor
-          key={`task-${item.id}-${task.id}`}
+          key={`task-${id}-${task.id}`}
           placement={fieldFor(item, rectOf(item, 'task-text', task.id))}
           initial={task.text}
           label="Task"
-          fontSize={14}
+          fontSize={15}
           onEnter={(text) => {
-            commitTaskText(item.id, task.id, text);
-            setEditing({ kind: 'task-new', itemId: item.id, index: index + 1 });
+            commitTaskText(id, task.id, text);
+            setEditing({ kind: 'task-new', itemId: id, index: index + 1 });
           }}
           onBackspaceEmpty={() => {
-            d.commit({ type: 'task.remove', itemId: item.id, taskId: task.id });
-            const previous =
-              item.content.kind === 'checklist' ? item.content.tasks[index - 1] : undefined;
-            setEditing(previous ? { kind: 'task', itemId: item.id, taskId: previous.id } : null);
+            d.commit({ type: 'task.remove', itemId: id, taskId: task.id });
+            editLine(id, index - 1);
           }}
           onDone={(text) => {
-            commitTaskText(item.id, task.id, text);
+            commitTaskText(id, task.id, text);
             setEditing(null);
+          }}
+          onMove={(dir, text) => {
+            commitTaskText(id, task.id, text);
+            // Emptied and left: it was removed, so the line after it moved up.
+            const gone = !tasksOf(id).some((t) => t.id === task.id);
+            editLine(id, index + (gone && dir > 0 ? 0 : dir));
+          }}
+          onReorder={(dir, text) => {
+            commitTaskText(id, task.id, text);
+            moveTask(id, task.id, dir);
+          }}
+          onToggle={(text) => {
+            commitTaskText(id, task.id, text);
+            toggleDone(id, task.id);
+          }}
+          onPasteLines={(lines) => {
+            const [first, ...rest] = taskLines(lines);
+            commitTaskText(id, task.id, first?.text ?? '');
+            const n = addTasks(id, index + 1, rest.map((l) => l.text).join('\n'));
+            editLine(id, index + n);
           }}
         />
       );
     }
   } else if (e?.kind === 'task-new' && item?.content.kind === 'checklist') {
     const tasks = item.content.tasks;
+    const id = item.id;
     const before = tasks[e.index - 1];
     const above = before ? rectOf(item, 'task-text', before.id) : rectOf(item, 'title');
+    const actions: FieldActions = {
+      onEnter: (text) => {
+        // Enter on an empty new line ends the list, as in any editor.
+        if (addTasks(id, e.index, text))
+          setEditing({ kind: 'task-new', itemId: id, index: e.index + 1 });
+        else setEditing(null);
+      },
+      onBackspaceEmpty: () => editLine(id, e.index - 1),
+      onDone: (text) => {
+        addTasks(id, e.index, text);
+        setEditing(null);
+      },
+      onMove: (dir, text) => {
+        const n = addTasks(id, e.index, text);
+        editLine(id, dir < 0 ? e.index - 1 + n : e.index + n);
+      },
+      onPasteLines: (lines) => {
+        const n = addTasks(id, e.index, lines);
+        setEditing({ kind: 'task-new', itemId: id, index: e.index + n });
+      },
+    };
     overlay = (
       <FieldEditor
-        key={`task-new-${item.id}-${e.index}-${tasks.length}`}
+        key={`task-new-${id}-${e.index}-${tasks.length}`}
+        // Laid where the next row's box would be, with a box of its own.
         placement={fieldFor(
           item,
-          above && { ...above, x: rectOf(item, 'task-text', tasks[0]?.id)?.x ?? 24 },
+          above && { ...above, x: rectOf(item, 'task-state', tasks[0]?.id)?.x ?? 12 },
           above ? above.height + 6 : 0,
         )}
         initial=""
         label="New task"
-        fontSize={14}
-        onEnter={(text) => {
-          // Enter on an empty new line ends the list, as in any editor.
-          if (addTask(item.id, e.index, text))
-            setEditing({ kind: 'task-new', itemId: item.id, index: e.index + 1 });
-          else setEditing(null);
-        }}
-        onBackspaceEmpty={() =>
-          setEditing(before ? { kind: 'task', itemId: item.id, taskId: before.id } : null)
-        }
-        onDone={(text) => {
-          addTask(item.id, e.index, text);
-          setEditing(null);
-        }}
+        placeholder="Add a task"
+        marker
+        fontSize={15}
+        {...actions}
       />
     );
   } else if (e?.kind === 'title' && item?.content.kind === 'checklist') {
-    const title = item.content.title;
+    const id = item.id;
     overlay = (
       <FieldEditor
-        key={`title-${item.id}`}
+        key={`title-${id}`}
         placement={fieldFor(item, rectOf(item, 'title'))}
-        initial={title}
+        initial={item.content.title}
         label="Checklist title"
+        placeholder="Checklist title"
         fontSize={17}
         bold
+        // Enter goes on to a new first task, as Enter at the end of any line does.
         onEnter={(text) => {
-          if (text.trim() !== title)
-            d.commit({
-              type: 'checklist.title',
-              itemId: item.id,
-              title: text.trim().slice(0, 200),
-            });
-          setEditing(
-            item.content.kind === 'checklist' && item.content.tasks.length === 0
-              ? { kind: 'task-new', itemId: item.id, index: 0 }
-              : null,
-          );
+          commitTitle(id, text);
+          setEditing({ kind: 'task-new', itemId: id, index: 0 });
         }}
         onDone={(text) => {
-          if (text.trim() !== title)
-            d.commit({
-              type: 'checklist.title',
-              itemId: item.id,
-              title: text.trim().slice(0, 200),
-            });
+          commitTitle(id, text);
           setEditing(null);
+        }}
+        onMove={(dir, text) => {
+          commitTitle(id, text);
+          if (dir > 0) editLine(id, 0);
+          else setEditing(null);
+        }}
+        onPasteLines={(lines) => {
+          const [first = '', ...rest] = lines.split(/\r\n|\r|\n/);
+          commitTitle(id, first.replace(/^#+\s*/, ''));
+          const n = addTasks(id, 0, rest.join('\n'));
+          setEditing({ kind: 'task-new', itemId: id, index: n });
         }}
       />
     );
@@ -549,16 +731,18 @@ export function useObjectEditing(d: EditingDeps) {
     }
   }
 
-  const tooltip = tip ? (
-    <div
-      role="tooltip"
-      data-testid="object-tip"
-      className="pointer-events-none absolute rounded bg-surface-raised px-2 py-1 text-[11px] text-ink-dim tabular-nums"
-      style={{ left: tip.x + 12, top: tip.y + 14 }}
-    >
-      {tip.text}
-    </div>
-  ) : null;
+  // Not over a field being typed in: the tip would cover it.
+  const tooltip =
+    tip && !editing ? (
+      <div
+        role="tooltip"
+        data-testid="object-tip"
+        className="pointer-events-none absolute whitespace-pre-line rounded bg-surface-raised px-2 py-1 text-[11px] text-ink-dim tabular-nums"
+        style={{ left: tip.x + 12, top: tip.y + 14 }}
+      >
+        {tip.text}
+      </div>
+    ) : null;
 
   return {
     editing: editing !== null,
@@ -568,6 +752,10 @@ export function useObjectEditing(d: EditingDeps) {
     doubleClick,
     startNewNote,
     newChecklist,
+    openChecklist,
+    moveTask,
+    clearDone,
+    handles,
     newApp,
     newDiagram,
     place,

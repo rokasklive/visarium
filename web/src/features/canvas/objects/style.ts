@@ -63,11 +63,18 @@ export function objectCss(p: ObjectPalette): string {
 .vo-box { display: inline-block; box-sizing: border-box; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; border: 1.5px solid ${p.inkDim}; border-radius: 3px; }
 .vo-box.on { border-color: ${p.accent}; background: ${p.accent} ${tick(p.ground)} center / 11px 11px no-repeat; }
 .vo-title { font-size: 17px; font-weight: 600; line-height: 1.25; margin: 0 0 8px; }
+.vo-list { box-sizing: border-box; padding: 10px 12px; background: ${p.surface}; border: 1px solid ${p.itemEdge}; border-radius: 6px; }
+.vo-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 8px; }
+.vo-head .vo-title { flex: 0 1 auto; min-width: 0; margin: 0; }
+.vo-title.vo-ph, .vo-empty { color: ${p.inkDim}; font-weight: 400; }
+.vo-count { flex: none; margin-left: auto; font-size: 12px; color: ${p.inkDim}; font-variant-numeric: tabular-nums; }
+.vo-empty { font-size: 14px; margin: 0; }
 .vo-tasks { list-style: none; padding: 0; margin: 0; }
 .vo-tasks li { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 6px; line-height: 1.35; }
-.vo-st { flex: none; box-sizing: border-box; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid ${p.inkDim}; margin-top: 1px; }
-.vo-st.doing { border-color: ${p.accent}; background: conic-gradient(${p.accent} 0 50%, transparent 0); }
-.vo-st.done { border-color: ${p.accent}; background: ${p.accent}; }
+.vo-tasks li:last-child { margin-bottom: 0; }
+.vo-st { flex: none; box-sizing: border-box; width: 16px; height: 16px; border-radius: 4px; border: 1.5px solid ${p.inkDim}; margin-top: 1px; }
+.vo-st.doing { border-color: ${p.accent}; background: linear-gradient(90deg, ${p.accent} 0 50%, transparent 50%); }
+.vo-st.done { border-color: ${p.accent}; background: ${p.accent} ${tick(p.ground)} center / 12px 12px no-repeat; }
 .vo-st.blocked { border-style: dashed; background: linear-gradient(135deg, transparent 44%, ${p.inkDim} 44% 56%, transparent 56%); }
 .vo-tasks .done .vo-text { text-decoration: line-through; color: ${p.inkDim}; }
 .vo-tasks .blocked .vo-text { color: ${p.inkDim}; }

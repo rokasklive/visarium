@@ -579,6 +579,19 @@ export class CanvasDocument {
         return { type: 'task.add', itemId: body.itemId, task, index };
       }
 
+      case 'task.move': {
+        const found = this.#checklist(body.itemId);
+        const from = found?.list.tasks.findIndex((t) => t.id === body.taskId) ?? -1;
+        if (!found || from < 0) return undefined;
+        const tasks = [...found.list.tasks];
+        const [task] = tasks.splice(from, 1);
+        const to = Math.max(0, Math.min(body.index, tasks.length));
+        if (to === from) return undefined;
+        tasks.splice(to, 0, task as Task);
+        this.#setTasks(found.item, tasks);
+        return { type: 'task.move', itemId: body.itemId, taskId: body.taskId, index: from };
+      }
+
       case 'link.add': {
         if (this.#links.has(body.linkId) || sameAnchor(body.from, body.to)) return undefined;
         if (!this.#anchorExists(body.from) || !this.#anchorExists(body.to)) return undefined;

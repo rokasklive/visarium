@@ -84,6 +84,11 @@ export interface ActionHost {
   startLinkFrom(itemId: ItemId, element: string | null): void;
   linkPair(from: ItemId, to: ItemId): boolean;
   newObjectAt(kind: 'note' | 'diagram' | 'checklist'): void;
+  /** Opens a checklist's title, one of its tasks, or a new task at an index, for typing. */
+  openChecklist(
+    item: CanvasItem,
+    at: { readonly title: true } | { readonly taskId: string } | { readonly index: number },
+  ): void;
   addImages(): void;
   selectAll(): void;
   linksOnFocus: boolean;
@@ -200,6 +205,33 @@ export function itemMenu(
       label: 'Edit source',
       run: () => host.editSource(single),
     });
+  }
+  if (edit && single?.content.kind === 'checklist') {
+    const list = single.content;
+    const done = list.tasks.filter((t) => t.state === 'done');
+    own.push(
+      {
+        id: 'add-task',
+        label: 'Add task',
+        run: () => host.openChecklist(single, { index: list.tasks.length }),
+      },
+      { id: 'rename', label: 'Rename', run: () => host.openChecklist(single, { title: true }) },
+      {
+        id: 'clear-done',
+        label: 'Clear done tasks',
+        ...(done.length ? {} : { disabled: 'No task is done' }),
+        run: () =>
+          host.commit(
+            ...done.map(
+              (t): CanvasOperationBody => ({
+                type: 'task.remove',
+                itemId: single.id,
+                taskId: t.id,
+              }),
+            ),
+          ),
+      },
+    );
   }
   if (edit && only('image')) {
     const target = cropTargetOf(doc, ids);
@@ -555,7 +587,26 @@ export function taskMenu(
     run: () => ref && host.copyRefs([ref]),
   };
   if (host.readOnly) return [[copyRef]];
+  const list = item.content;
+  const index = list.tasks.findIndex((t) => t.id === taskId);
+  const move = (dir: -1 | 1): MenuEntry => ({
+    id: dir < 0 ? 'move-task-up' : 'move-task-down',
+    label: dir < 0 ? 'Move up' : 'Move down',
+    keys: ['⌥', dir < 0 ? '↑' : '↓'],
+    ...(list.tasks[index + dir] ? {} : { disabled: dir < 0 ? 'Already first' : 'Already last' }),
+    run: () =>
+      list.tasks[index + dir] &&
+      host.commit({ type: 'task.move', itemId: item.id, taskId, index: index + dir }),
+  });
   return [
+    [
+      { id: 'edit-task', label: 'Edit', run: () => host.openChecklist(item, { taskId }) },
+      {
+        id: 'insert-task',
+        label: 'Insert task below',
+        run: () => host.openChecklist(item, { index: index + 1 }),
+      },
+    ],
     TASK_STATES.map(([state, label]) => ({
       id: `task-${state}`,
       label,
@@ -564,6 +615,7 @@ export function taskMenu(
         task.state !== state &&
         host.commit({ type: 'task.set', itemId: item.id, taskId, state, ...stamp() }),
     })),
+    [move(-1), move(1)],
     [copyRef],
     [
       {

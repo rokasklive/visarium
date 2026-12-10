@@ -49,7 +49,7 @@ export function CanvasToolbar({
         Pan
       </Button>
       <Divider />
-      <Button onClick={onChecklist} title="New checklist">
+      <Button onClick={onChecklist} title="New checklist (K)">
         Checklist
       </Button>
       {onMcpApp ? (

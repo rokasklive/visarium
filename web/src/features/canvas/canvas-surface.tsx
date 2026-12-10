@@ -1241,6 +1241,14 @@ export function CanvasSurface({
    * a pan that captures the pointer, so Konva never sees the release and never
    * synthesises a click. The browser's own dblclick still arrives here.
    */
+  /** A new checklist where the eye is: mid-view, a third of the way down. */
+  const newChecklistMid = useRef(() => {});
+  newChecklistMid.current = () => {
+    if (!readOnly && tool === 'select')
+      objectEditing.newChecklist(
+        screenToWorld(camera, size, { x: size.width / 2, y: size.height / 3 }),
+      );
+  };
   const startNewNote = useRef((_world: { x: number; y: number }) => {});
   startNewNote.current = (world) => {
     if (!readOnly && tool === 'select') objectEditing.startNewNote(world);
@@ -1751,6 +1759,11 @@ export function CanvasSurface({
       if (!mod && !event.altKey && event.shiftKey && event.key.toLowerCase() === 't' && !readOnly) {
         event.preventDefault();
         void tidy();
+        return;
+      }
+      if (!mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        newChecklistMid.current();
         return;
       }
       if (!mod && !event.altKey && event.key.toLowerCase() === 'p') {
@@ -2567,6 +2580,7 @@ export function CanvasSurface({
         else if (kind === 'checklist') objectEditing.newChecklist(world);
         else objectEditing.newDiagram(world);
       },
+      openChecklist: objectEditing.openChecklist,
       addImages: () => {
         if (screen) pickAt.current = screen;
         imagePicker.current?.click();
@@ -3966,6 +3980,8 @@ export function CanvasSurface({
 
         {/* In-place editors and the task hover, over the canvas while they last. */}
         {objectEditing.overlays}
+        {selection.size === 1 &&
+          objectEditing.handles(doc.item([...selection][0] as ItemId), gesturing)}
         {appViews.overlay}
         {appInspector.overlay}
         {(() => {
@@ -4009,11 +4025,7 @@ export function CanvasSurface({
             onLinksOnFocus={setLinksOnFocus}
             onFrame={frameView}
             onTidy={readOnly ? undefined : () => void tidy()}
-            onChecklist={() =>
-              objectEditing.newChecklist(
-                screenToWorld(camera, size, { x: size.width / 2, y: size.height / 3 }),
-              )
-            }
+            onChecklist={() => newChecklistMid.current()}
             onMcpApp={boardId && appsOn ? () => setAddingMcp(true) : undefined}
           />
         )}

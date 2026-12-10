@@ -204,6 +204,7 @@ export class ObjectLayouts {
       case 'task.add':
       case 'task.set':
       case 'task.remove':
+      case 'task.move':
         this.#authored.add(body.itemId);
         return;
       case 'item.transform': {
